@@ -11,7 +11,28 @@ requires-python = ">=3.9"
 license = { file = "LICENSE" }
 authors = [{ name = "Paul Goodling" }]
 keywords = ["security", "deception", "honeypot", "postgres", "intrusion-detection", "honeytoken"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Database",
+    "Topic :: Security",
+    "Topic :: System :: Monitoring",
+]
 dependencies = ["psycopg[binary]>=3.1"]
+
+[project.urls]
+Homepage = "https://github.com/pgoodling/falseflure"
+Repository = "https://github.com/pgoodling/falseflure"
+Issues = "https://github.com/pgoodling/falseflure/issues"
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
@@ -21,6 +42,14 @@ ff = "falsefleur.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/falsefleur"]
+
+[tool.hatch.build.targets.sdist]
+# Ship the package, tests, and the license/readme -- not the strategy notes
+# (docs/), the challenge kit (challenge/), or tooling dirs (.claude/). Patterns
+# are anchored to the repo root with a leading slash so they can't match nested
+# copies (e.g. a git worktree under .claude/).
+include = ["/src/falsefleur", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
+exclude = ["/.claude", "/docs", "/challenge"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
