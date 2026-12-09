@@ -48,14 +48,13 @@ For a real product, the dedicated-decoy-table approach should be backed by per-e
 (a logging view over the decoy table, or pgAudit) so each alert carries source attribution.
 Attribution WAS captured by mechanism C here (role + supplied connection tag, e.g. 'attacker-conn-203.0.113.9').
 
-**Update (issue #1):** implemented as a logging view. `_decoy_<t>` is a view over a
-`SECURITY DEFINER` function that records `session_user`, effective role,
-`inet_client_addr()`, `application_name` and `clock_timestamp()` per read; the rows
-live in `_decoy_<t>_data`, revoked from everyone but the owner. E now watches the
-data table and only reports reads the view did not account for (owner/superuser
-direct reads, read-only transactions). pgAudit was not used: it needs an extension
-and log access that managed Postgres often lacks. Covered by
-`tests/test_attribution.py`.
+**Update (issue #1 and hardening):** implemented as a logging view. The lure is a
+view in `public` with a random natural name, over a `SECURITY DEFINER` function that
+records `session_user`, effective role, `inet_client_addr()`, `application_name` and
+`clock_timestamp()` per read. Function, fake rows and alert log live in a `falseflure`
+schema granted to nobody. E now watches the data table and only reports reads with no
+logged event. pgAudit was not used: it needs an extension and log access that managed
+Postgres often lacks. See `docs/threat-model.md` and `tests/test_redteam.py`.
 
 ## Files
 - `01_schema.sql` — schema, decoys, mechanisms C & E, attacker role
