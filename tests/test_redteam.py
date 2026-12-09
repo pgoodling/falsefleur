@@ -6,7 +6,7 @@ Three attacker levels:
   2. the role that owns the schema (a stolen admin/migration credential)
   3. a superuser
 
-Each test states what falseflur must do about the technique. Tests named
+Each test states what falsefleur must do about the technique. Tests named
 `test_known_gap_*` pin down what it does NOT stop today, so that a change in
 either direction is noticed. Add a test here for every bypass anyone finds.
 """
@@ -14,7 +14,7 @@ import psycopg
 import pytest
 from psycopg import sql
 
-from falseflur import cli, monitor
+from falsefleur import cli, monitor
 
 L = "{lure}"
 
@@ -128,11 +128,11 @@ def test_monitor_never_flags_its_own_queries(env):
 
 @pytest.mark.parametrize("disguise", [
     "/* pg_stat_statements */",
-    "-- falseflur.alerts pg_stat_user_tables",
-    "/* falseflur_alerts */",
+    "-- falsefleur.alerts pg_stat_user_tables",
+    "/* falsefleur_alerts */",
 ])
-def test_query_cannot_hide_from_shape_monitor_by_naming_falseflur_objects(env, disguise):
-    """Earlier versions skipped any query whose text mentioned falseflur's own
+def test_query_cannot_hide_from_shape_monitor_by_naming_falsefleur_objects(env, disguise):
+    """Earlier versions skipped any query whose text mentioned falsefleur's own
     objects, so a comment was enough to become invisible."""
     _needs_pgss(env)
     env.run(env.attacker, f"SELECT password_hash, api_key FROM users {disguise}\n")

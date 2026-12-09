@@ -1,4 +1,4 @@
-# falseflur
+# falsefleur
 
 **Self-configuring deception for Postgres apps.** A *false lure*: point it at a
 database and it plants a decoy that mimics your real data, learns the app's normal
@@ -6,7 +6,7 @@ query shapes, and alerts when anything touches the decoy or behaves abnormally. 
 security expertise required.
 
 Most deception tools assume an expert decides where to place the traps — which is
-why they are all enterprise products. falseflur reads your schema and configures
+why they are all enterprise products. falsefleur reads your schema and configures
 its own deception, aiming it at the long tail of small Postgres/Supabase apps that
 no deception product serves today.
 
@@ -33,8 +33,8 @@ ff demo   postgresql://user:pass@host:5432/db   # simulate an attacker, watch al
 ff status postgresql://user:pass@host:5432/db   # show what is installed
 ```
 
-Alerts print to the console and to falseflur's own alert-log table. Set
-`FALSEFLUR_WEBHOOK=<url>` to also POST each alert as JSON.
+Alerts print to the console and to falsefleur's own alert-log table. Set
+`FALSEFLEUR_WEBHOOK=<url>` to also POST each alert as JSON.
 
 ## How `init` self-configures
 
@@ -83,7 +83,7 @@ throwaway Postgres with:
 
 ```bash
 docker run -d --rm --name ff_test -e POSTGRES_PASSWORD=<pw> -p 127.0.0.1:55445:5432   postgres:16-alpine -c shared_preload_libraries=pg_stat_statements
-FALSEFLUR_TEST_DSN=postgresql://postgres:<pw>@127.0.0.1:55445/postgres pytest
+FALSEFLEUR_TEST_DSN=postgresql://postgres:<pw>@127.0.0.1:55445/postgres pytest
 ```
 
 ## What it does *not* catch (by design)
