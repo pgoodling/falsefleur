@@ -18,6 +18,8 @@ baseline, so they are part of it. Nothing is excluded by matching query text -- 
 text match is something an attacker can add to their own query (e.g. in a comment)
 to hide it.
 """
+import hashlib
+import re
 import secrets
 
 from psycopg import sql
@@ -231,20 +233,62 @@ def pgss_available(cur):
         return False
 
 
-def learn_shapes(cur):
-    """Set of normalized query shapes seen in this database."""
-    cur.execute(f"SELECT DISTINCT queryid FROM pg_stat_statements WHERE queryid IS NOT NULL AND {_THIS_DB}")
-    return [int(x[0]) for x in cur.fetchall()]
+# The normalization layer (the moat). pg_stat_statements already replaces literals
+# with $1,$2,... but on PG16 it still emits a DISTINCT queryid for two structural
+# variations that real ORMs produce constantly, so the raw-queryid baseline never
+# saturates and the monitor cries wolf. We fold both into one canonical shape:
+#
+#   1. Variable-length IN-lists:  WHERE id IN ($1,$2)  vs  IN ($1,$2,$3)
+#      -> a new shape for every list length an app happens to use.
+#   2. App-chosen ORDER BY columns:  ORDER BY name  vs  ORDER BY created_at DESC
+#      -> a new shape per sort column/direction.
+#
+# Bump SHAPE_SCHEME whenever normalize_query changes; `check` then re-calibrates the
+# stored baseline instead of alerting on every shape under the new scheme.
+SHAPE_SCHEME = 2
+
+_IN_LIST = re.compile(r"\bIN\s*\(\s*\$\d+(?:\s*,\s*\$\d+)*\s*\)", re.IGNORECASE)
+_PLACEHOLDER = re.compile(r"\$\d+")
+_ORDER_BY = re.compile(
+    r"\bORDER\s+BY\s+.+?"
+    r"(?=\s+(?:LIMIT|OFFSET|FETCH|FOR|UNION|INTERSECT|EXCEPT)\b|\s*;|\s*$)",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
-def shape_texts(cur, ids):
-    """Short query text per queryid, for human-readable alerts."""
-    cur.execute(
-        "SELECT queryid, left(query, 90) FROM pg_stat_statements "
-        f"WHERE queryid = ANY(%s::text::bigint[]) AND {_THIS_DB}",
-        ("{" + ",".join(str(int(i)) for i in ids) + "}",),
-    )
-    return list({qid: text for qid, text in cur.fetchall()}.items())
+def normalize_query(text):
+    """Canonical shape of a (pg_stat_statements-parameterized) query.
+
+    Collapses variable-length IN-lists and the column/direction list of a
+    (top-level) ORDER BY, so an ORM's normal traffic folds to a tight, saturating
+    baseline instead of a new shape per IN-list length or sort column. Everything
+    else about the query is preserved, so a genuinely new access pattern (a bulk
+    dump, a catalog probe, an injection tautology) still reads as a new shape.
+    """
+    t = " ".join((text or "").split())
+    t = _IN_LIST.sub("IN (...)", t)
+    t = _ORDER_BY.sub("ORDER BY ...", t)
+    # Canonicalize placeholder numbers. pg_stat_statements numbers $1,$2,... in
+    # order, so folding a variable-length IN-list shifts every LATER placeholder
+    # ($3 vs $4 after IN ($1,$2) vs IN ($1,$2,$3)); without this, a paginated
+    # `... IN (...) LIMIT $n` would still vary. The number is redundant with the
+    # placeholder's position in the (now-canonical) text.
+    t = _PLACEHOLDER.sub("$?", t)
+    return t
+
+
+def shape_fingerprint(text):
+    """Stable short id for a query's normalized shape."""
+    return hashlib.sha1(normalize_query(text).encode("utf-8")).hexdigest()[:16]
+
+
+def current_shapes(cur):
+    """{fingerprint: readable normalized text} for each distinct shape in this db."""
+    cur.execute(f"SELECT query FROM pg_stat_statements WHERE queryid IS NOT NULL AND {_THIS_DB}")
+    shapes = {}
+    for (q,) in cur.fetchall():
+        shapes.setdefault(shape_fingerprint(q), normalize_query(q)[:200])
+    return shapes
 
 
 def credential_seen(cur, key_prefix):
@@ -254,12 +298,11 @@ def credential_seen(cur, key_prefix):
 
 
 def calibrate_shapes(cur):
-    """Run the pg_stat_statements queries `check` uses, then learn the baseline.
+    """Run the shape query (so it baselines itself) and return the baseline fingerprints.
 
-    A statement only appears in pg_stat_statements after it finishes, so the
-    learn query is run twice to include itself.
+    A statement only appears in pg_stat_statements after it finishes, so the shape
+    query is run twice to include its own shape in the baseline.
     """
     credential_seen(cur, "calibration")
-    shape_texts(cur, [])
-    learn_shapes(cur)
-    return learn_shapes(cur)
+    current_shapes(cur)
+    return list(current_shapes(cur))
