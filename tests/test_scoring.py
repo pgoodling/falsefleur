@@ -1,9 +1,9 @@
 """Unit tests for the schema scorer -- no database needed.
 
 These pin the sensitivity ranking so a future refactor can't silently change
-which table falseflure chooses to protect.
+which table falseflur chooses to protect.
 """
-from falseflure.schema import SENSITIVE_HINTS
+from falseflur.schema import SENSITIVE_HINTS
 
 
 def _score(columns):

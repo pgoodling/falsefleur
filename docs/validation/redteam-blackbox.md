@@ -1,6 +1,6 @@
 # Black-box red-team run
 
-A repeatable exercise that attacks falseflure the way a real intruder would: from a
+A repeatable exercise that attacks falseflur the way a real intruder would: from a
 single stolen low-privilege login, with no source and no state file. It complements
 `tests/test_redteam.py` (white-box, known techniques) by letting an uninformed
 attacker discover, target and try to evade on its own.
@@ -32,7 +32,7 @@ it runs `ff check` and records what fired.
 | Enumerate `public`, inspect view definitions | NEW_QUERY_SHAPE | n/a |
 | Committed read of the lure | DECOY_READ | yes (user, addr, time) |
 | Lure read then `ROLLBACK`, and read-only txn | DECOY_READ (scan counter) | no (server log has it) |
-| Guess the old `falseflure.alerts` / enumerate schemas | refused / nothing product-named | n/a |
+| Guess the old `falseflur.alerts` / enumerate schemas | refused / nothing product-named | n/a |
 | Dump each real table (avoiding the lure) | NEW_QUERY_SHAPE | n/a |
 
 No data access went unnoticed. A repeat read was quiet, which is NEW_QUERY_SHAPE's
@@ -42,7 +42,7 @@ deliberate alert-once behaviour, not a miss.
 
 - **Schema randomization works (was gap 13).** The install's schema is a random name
   like `_310e08b5bd3f`; enumerating `pg_namespace` as the attacker showed only that
-  schema and `public`, neither naming the product, and `falseflure.*` guesses failed.
+  schema and `public`, neither naming the product, and `falseflur.*` guesses failed.
   Residual: the attacker can still see *an* extra schema exists (see gap 13).
 - The attacker's own trap-hunting (reading `pg_views`) trips the shape monitor, so the
   careful path is not free — confirms the layered design.
