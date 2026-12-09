@@ -33,7 +33,7 @@ ff demo   postgresql://user:pass@host:5432/db   # simulate an attacker, watch al
 ff status postgresql://user:pass@host:5432/db   # show what is installed
 ```
 
-Alerts print to the console and to a `falseflure_alerts` table. Set
+Alerts print to the console and to the `falseflure.alerts` table. Set
 `FALSEFLURE_WEBHOOK=<url>` to also POST each alert as JSON.
 
 ## How `init` self-configures
@@ -41,43 +41,49 @@ Alerts print to the console and to a `falseflure_alerts` table. Set
 1. **Reads the schema** and scores each real base table by column-name sensitivity
    (password / api_key / token / ssn / card score high; email / phone lower).
 2. **Picks the most valuable-looking table** and **creates a decoy that mimics
-   its shape**, seeded with juicy-looking fake rows (and a decoy credential if the
-   table has a key-like column). The decoy `_decoy_<table>` is a view over a logging
-   function, so every read records who, from where and when; the fake rows live in
-   a locked-down `_decoy_<table>_data` table.
-3. **Captures two baselines:** the decoy data table's read counter and the set of
-   normal query shapes (via `pg_stat_statements`).
+   its shape**: same column names and types, seeded with plausible fake rows (and
+   decoy credentials if the table has a key-like column). The decoy gets a
+   natural-looking name chosen at random per install (`users_backup`,
+   `legacy_users`, ...). It is a view over a logging function, so every read
+   records who, from where and when. The fake rows, the function and the alert log
+   live in a `falseflure` schema that no other role is granted.
+3. **Captures the baselines:** the decoy's fingerprint, its data table's read
+   counter, and the set of normal query shapes (via `pg_stat_statements`).
 
 ## What `check` detects
 
 | Signal | Catches |
 |---|---|
 | `DECOY_READ` | Anyone reading the decoy (deterministic tripwire). One alert per read, carrying the session user, effective role, client address, application name and timestamp. |
+| `DECOY_TAMPERED` | The decoy, its logging function or the alert log being dropped or altered, alert rows being deleted, or statistics being reset. |
 | `DECOY_CREDENTIAL_USE` | A planted decoy key surfacing in a query (best-effort). |
 | `NEW_QUERY_SHAPE` | A query shape the app never issues: SQLi, bulk dumps, schema enumeration, exfil. Each new shape alerts once. |
 
 ### Attribution on `DECOY_READ`
 
 ```
-[ALERT] ...  DECOY_READ: decoy '_decoy_users' was read at 2026-12-09T14:46:07.931658+00:00  (source: user=app_reader addr=203.0.113.9 app=psql)
+[ALERT] ...  DECOY_READ: decoy 'users_backup' was read at 2026-12-09T14:46:07.931658+00:00  (source: user=app_reader addr=203.0.113.9 app=psql)
 ```
 
-The same fields are stored in `falseflure_alerts` (`db_user`, `db_role`,
-`client_addr`, `app_name`, `fired_at`) and sent in the webhook JSON. It needs no
-extension, so it works on vanilla and managed Postgres. Limits:
+The same fields are stored in `falseflure.alerts` (`db_user`, `db_role`,
+`client_addr`, `app_name`, `fired_at`) and sent in the webhook JSON. Repeated reads
+from one source between two checks are one alert with a count. It needs no
+extension, so it works on vanilla and managed Postgres.
 
-- `client_addr` is what Postgres sees: empty for unix-socket connections, and the
-  pooler's or API gateway's address when the client connects through one.
-- The table owner or a superuser can read `_decoy_<table>_data` directly, skipping
-  the view. So can a read inside a read-only transaction, where nothing can be
-  logged. Both are still caught by the scan counter and alert as `DECOY_READ`
-  without attribution.
-- The decoy view is granted to `PUBLIC` so that a snooper can reach it. On
-  platforms that expose the `public` schema over an API (e.g. Supabase), the decoy
-  is reachable there too.
+Each read is also written to the Postgres server log as a `falseflure:` line. The
+server log is not transactional, so that line survives when the reader rolls back
+or uses a read-only transaction, where no row can be stored. Those reads still
+alert through the scan counter, without attribution in the alert itself.
 
-Run the end-to-end test against a throwaway Postgres with
-`FALSEFLURE_TEST_DSN=postgresql://postgres:<pw>@localhost:5432/postgres pytest`.
+What it does and does not withstand, by attacker level, is in
+[`docs/threat-model.md`](docs/threat-model.md). The matching tests are in
+[`tests/test_redteam.py`](tests/test_redteam.py); run everything against a
+throwaway Postgres with:
+
+```bash
+docker run -d --rm --name ff_test -e POSTGRES_PASSWORD=<pw> -p 127.0.0.1:55445:5432   postgres:16-alpine -c shared_preload_libraries=pg_stat_statements
+FALSEFLURE_TEST_DSN=postgresql://postgres:<pw>@127.0.0.1:55445/postgres pytest
+```
 
 ## What it does *not* catch (by design)
 

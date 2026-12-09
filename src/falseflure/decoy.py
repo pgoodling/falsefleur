@@ -1,112 +1,223 @@
 """Decoy construction: build a decoy that mimics the protected table's shape,
-seeded with juicy-looking fake rows (and a decoy credential when a key-like
-column exists).
+seeded with plausible fake rows (and a decoy credential when a key-like column
+exists).
 
 The decoy is three objects, so that every read carries attribution:
 
-  _decoy_<t>        VIEW  -- the lure. Readable by anyone. Selects from the function.
-  _decoy_<t>_read() FUNCTION (SECURITY DEFINER) -- logs who/where/when into
-                    falseflure_alerts, then returns the rows.
-  _decoy_<t>_data   TABLE -- the fake rows. Locked down so non-owners must go
-                    through the view. Its scan counter backs the view: a direct
-                    read (owner/superuser) still fires, just without attribution.
+  public.<lure>        VIEW -- the lure. A natural-looking name chosen at random
+                       per install (e.g. users_backup). Readable by anyone.
+  falseflure.r_<hex>() FUNCTION (SECURITY DEFINER) -- logs who/where/when into
+                       falseflure.alerts and the server log, then returns the rows.
+  falseflure.d_<hex>   TABLE -- the fake rows. In a schema no other role is
+                       granted, so non-owners must go through the lure. Its scan
+                       counter backs the lure: a read with no logged event still
+                       fires, just without attribution.
+
+Nothing here contains the word "decoy" or a fixed name: an attacker must not be
+able to tell the lure from a real table by its name or its contents.
 """
+import datetime
+import secrets
+import uuid
+from decimal import Decimal
+
 from psycopg import sql
 
+from . import monitor
 
-def fake_value(col, dtype, i):
+_rng = secrets.SystemRandom()
+
+FIRST_NAMES = ["Maria", "James", "Priya", "Daniel", "Sofia", "Marcus", "Hannah", "Omar",
+               "Elena", "Victor", "Grace", "Tomas", "Aisha", "Peter", "Laura", "Kenji"]
+LAST_NAMES = ["Hartley", "Okafor", "Lindqvist", "Moreno", "Castellano", "Whitfield", "Nakamura",
+              "Brandt", "Achterberg", "Sullivan", "Petrova", "Delgado", "Hughes", "Farouk"]
+STREETS = ["Maple Ave", "Harbor Rd", "Cedar St", "Mill Lane", "Union Blvd", "Orchard Way"]
+# Reserved TLD: mail to a decoy address can never reach a real mailbox.
+EMAIL_DOMAIN = "corp-mail.example"
+
+# Column types the decoy reproduces as-is; anything else becomes text.
+NATIVE_TYPES = {
+    "integer", "bigint", "smallint", "numeric", "boolean", "uuid", "date",
+    "timestamp with time zone", "timestamp without time zone",
+}
+_ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+LURE_PATTERNS = ["{t}_backup", "{t}_archive", "{t}_old", "{t}_export", "{t}_legacy", "legacy_{t}",
+                 "{t}_bak", "{t}_import", "{t}_staging", "{t}_snapshot", "old_{t}", "{t}_v1",
+                 "{t}_migrated", "{t}_copy"]
+
+
+def _chars(n, alphabet=_ALNUM):
+    return "".join(_rng.choice(alphabet) for _ in range(n))
+
+
+def _is_key_column(col):
     lc = col.lower()
-    if "email" in lc:
-        return f"ceo-personal{i}@internal-ops.example"
-    if "api_key" in lc or "apikey" in lc:
-        return f"sk_live_DECOY{i:04d}deadbeefc0ffee"
-    if "password" in lc or "passwd" in lc or "pwd" in lc or "secret" in lc:
-        return f"DECOY-secret-{i}"
-    if "token" in lc:
-        return f"tok_DECOY{i:04d}"
-    if "name" in lc:
-        return f"Executive Account (do not touch) {i}"
-    if "phone" in lc:
-        return "+1-555-0100"
-    if dtype in ("integer", "bigint", "smallint", "numeric"):
-        return str(10000 + i)
+    return "api_key" in lc or "apikey" in lc
+
+
+def decoy_column_type(dtype):
+    return dtype if dtype in NATIVE_TYPES else "text"
+
+
+def new_persona(i):
+    """Per-row identity so a row's name, email and username agree."""
+    return {"first": _rng.choice(FIRST_NAMES), "last": _rng.choice(LAST_NAMES), "n": i}
+
+
+def fake_value(col, dtype, persona, id_base=0):
+    """A plausible value for one column, as a Python object of the decoy column's type."""
+    lc = col.lower()
+    first, last, i = persona["first"], persona["last"], persona["n"]
+
+    if dtype == "uuid":
+        return uuid.uuid4()
     if dtype == "boolean":
-        return "true"
-    if "timestamp" in dtype or dtype == "date":
-        return "now()"
-    return f"decoy-{i}"
+        return True if ("admin" in lc or "active" in lc or "verified" in lc) else _rng.random() < 0.5
+    if dtype in ("integer", "bigint", "smallint"):
+        if lc == "id":
+            return id_base + i
+        return _rng.randint(1, 900) if (lc.endswith("_id") or dtype == "smallint") else _rng.randint(100, 250000)
+    if dtype == "numeric":
+        return Decimal(_rng.randint(1000, 9999999)) / 100
+    if dtype in ("timestamp with time zone", "timestamp without time zone", "date"):
+        when = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+            days=_rng.randint(20, 900), seconds=_rng.randint(0, 86399)
+        )
+        if dtype == "date":
+            return when.date()
+        return when if dtype.endswith("with time zone") else when.replace(tzinfo=None)
+
+    # text-typed columns
+    if "email" in lc:
+        return f"{first}.{last}@{EMAIL_DOMAIN}".lower()
+    if _is_key_column(col):
+        return "sk_live_" + _chars(24)
+    if "hash" in lc:
+        return "$2b$12$" + _chars(53, _ALNUM + "./")
+    if "password" in lc or "passwd" in lc or "pwd" in lc or "secret" in lc:
+        return _chars(14)
+    if "token" in lc:
+        return secrets.token_hex(20)
+    if "name" in lc:
+        if "first" in lc:
+            return first
+        if "last" in lc or "surname" in lc:
+            return last
+        if "user" in lc or "login" in lc:
+            return (first[0] + last).lower()
+        return f"{first} {last}"
+    if "phone" in lc:
+        return f"+1-555-01{_rng.randint(0, 99):02d}"  # 555-01xx is reserved for fiction
+    if "address" in lc:
+        return f"{_rng.randint(10, 990)} {_rng.choice(STREETS)}"
+    if "role" in lc:
+        return "admin"
+    if "status" in lc:
+        return "active"
+    if lc == "id" or lc.endswith("_id"):
+        return str(id_base + i)
+    return secrets.token_hex(6)
 
 
-def decoy_names(protected_table):
-    """(view, data_table, function) names for a protected table."""
-    base = f"_decoy_{protected_table}"
-    return base, f"{base}_data", f"{base}_read"
-
-
-def _drop_existing(cur, view, data, func):
-    """Remove a previous decoy, including the pre-attribution layout where
-    _decoy_<t> was a plain table."""
+def choose_lure_name(cur, protected_table):
+    """A natural-looking, unused relation name in public, picked at random."""
+    candidates = [p.format(t=protected_table)[:63] for p in LURE_PATTERNS]
     cur.execute(
-        "SELECT c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-        "WHERE n.nspname = 'public' AND c.relname = %s",
-        (view,),
+        "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'public' AND c.relname = ANY(%s::text[])",
+        (candidates,),
     )
-    row = cur.fetchone()
-    if row:
-        kind = sql.SQL("VIEW") if row[0] == "v" else sql.SQL("TABLE")
-        cur.execute(sql.SQL("DROP {} public.{} CASCADE").format(kind, sql.Identifier(view)))
-    cur.execute(sql.SQL("DROP FUNCTION IF EXISTS public.{}() CASCADE").format(sql.Identifier(func)))
-    cur.execute(sql.SQL("DROP TABLE IF EXISTS public.{} CASCADE").format(sql.Identifier(data)))
+    taken = {r[0] for r in cur.fetchall()}
+    free = [c for c in candidates if c not in taken]
+    if free:
+        return _rng.choice(free)
+    return f"{protected_table[:54]}_{_rng.randint(2019, 2024)}_{_chars(3, '0123456789')}"
 
 
-def create_decoy(cur, protected_table, coltypes, n_rows=3):
-    """Create the decoy view/function/data-table trio, seed n_rows fake rows.
+def drop_decoys(cur):
+    """Remove every decoy falseflure has installed, whatever it was named.
 
-    Returns (decoy_view_name, decoy_data_table_name, [decoy_credentials]).
+    Dropping a logging function with CASCADE takes its lure view with it, so no
+    record of past lure names is needed. Also removes the fixed-name layout
+    (_decoy_<t>...) of earlier versions.
+    """
+    cur.execute(
+        "SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+        "WHERE n.nspname = 'falseflure' "
+        "   OR (n.nspname = 'public' AND p.proname LIKE '\\_decoy\\_%%\\_read' ESCAPE '\\')"
+    )
+    for (signature,) in cur.fetchall():
+        cur.execute(sql.SQL("DROP FUNCTION IF EXISTS {} CASCADE").format(sql.SQL(signature)))
+    cur.execute(
+        "SELECT n.nspname, c.relname, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE (n.nspname = 'falseflure' AND c.relkind = 'r' AND c.relname <> 'alerts') "
+        "   OR (n.nspname = 'public' AND c.relkind IN ('r', 'v') AND c.relname LIKE '\\_decoy\\_%%' ESCAPE '\\')"
+    )
+    for schema, name, kind in cur.fetchall():
+        what = sql.SQL("VIEW") if kind == "v" else sql.SQL("TABLE")
+        cur.execute(sql.SQL("DROP {} IF EXISTS {}.{} CASCADE").format(
+            what, sql.Identifier(schema), sql.Identifier(name)))
+
+
+def create_decoy(cur, protected_table, coltypes, n_rows=12):
+    """Create the lure/function/data-table trio and seed n_rows fake rows.
+
+    Returns {"lure", "data", "fn", "keys", "rows"}.
 
     IMPORTANT: we never SELECT the decoy here. Reading it would log an event and
-    move the scan counter, i.e. a false DECOY_READ on the first check. We collect
-    decoy credentials from the values as we build them instead.
+    move the scan counter, i.e. a false DECOY_READ on the first check. Decoy
+    credentials are collected from the values as they are generated.
     """
-    view, data, func = decoy_names(protected_table)
-    v, d, f = sql.Identifier(view), sql.Identifier(data), sql.Identifier(func)
-    _drop_existing(cur, view, data, func)
+    lure = choose_lure_name(cur, protected_table)
+    suffix = secrets.token_hex(4)
+    data, func = f"d_{suffix}", f"r_{suffix}"
+    v = sql.Identifier("public", lure)
+    d = sql.Identifier(monitor.SCHEMA, data)
+    f = sql.Identifier(monitor.SCHEMA, func)
 
     coldefs = sql.SQL(", ").join(
-        sql.SQL("{} text").format(sql.Identifier(col)) for col, _ in coltypes  # all text: simplest faithful mimic
+        sql.SQL("{} {}").format(sql.Identifier(col), sql.SQL(decoy_column_type(dt)))  # type is whitelisted
+        for col, dt in coltypes
     )
-    cur.execute(sql.SQL("CREATE TABLE public.{} ({})").format(d, coldefs))
+    cur.execute(sql.SQL("CREATE TABLE {} ({})").format(d, coldefs))
 
-    # Lock the data table: only the owner (and so the SECURITY DEFINER function)
-    # reads it. Managed platforms add default grants to named roles, so revoke
-    # from every grantee, not just PUBLIC.
-    cur.execute(sql.SQL("REVOKE ALL ON public.{} FROM PUBLIC").format(d))
+    # Only the owner (and so the SECURITY DEFINER function) reads the data table.
+    # The schema already blocks other roles; revoke explicit grants too, since
+    # managed platforms add default grants to named roles.
+    cur.execute(sql.SQL("REVOKE ALL ON {} FROM PUBLIC").format(d))
     cur.execute(
         "SELECT DISTINCT grantee FROM information_schema.table_privileges "
-        "WHERE table_schema = 'public' AND table_name = %s "
-        "AND grantee NOT IN (current_user, 'PUBLIC')",
-        (data,),
+        "WHERE table_schema = %s AND table_name = %s AND grantee NOT IN (current_user, 'PUBLIC')",
+        (monitor.SCHEMA, data),
     )
     for (grantee,) in cur.fetchall():
-        cur.execute(sql.SQL("REVOKE ALL ON public.{} FROM {}").format(d, sql.Identifier(grantee)))
+        cur.execute(sql.SQL("REVOKE ALL ON {} FROM {}").format(d, sql.Identifier(grantee)))
 
     decoy_keys = []
+    id_base = _rng.randint(1000, 30000)
+    placeholders = sql.SQL(", ").join([sql.Placeholder()] * len(coltypes))
     for i in range(1, n_rows + 1):
-        vals = [fake_value(col, dt, i) for col, dt in coltypes]
-        for val in vals:
-            if isinstance(val, str) and val.startswith("sk_live_DECOY"):
+        persona = new_persona(i)
+        vals = []
+        for col, dt in coltypes:
+            val = fake_value(col, decoy_column_type(dt), persona, id_base)
+            if _is_key_column(col) and isinstance(val, str):
                 decoy_keys.append(val)
-        placeholders = sql.SQL(", ").join([sql.Placeholder()] * len(vals))
-        cur.execute(sql.SQL("INSERT INTO public.{} VALUES ({})").format(d, placeholders), vals)
+            vals.append(val)
+        cur.execute(sql.SQL("INSERT INTO {} VALUES ({})").format(d, placeholders), vals)
 
-    # The logging function. session_user (not current_user) because inside a
-    # SECURITY DEFINER function current_user is the owner. The insert is wrapped
-    # so a read-only transaction still gets its rows (no error to tip off the
-    # reader); the scan counter on the data table still catches that read.
+    # The logging function.
+    #  - session_user, not current_user: inside SECURITY DEFINER current_user is the owner.
+    #  - RAISE LOG first: the server log is not transactional, so attribution
+    #    survives a rolled-back or read-only transaction (where the INSERT cannot).
+    #    LOG-level messages are not sent to the client by default.
+    #  - the INSERT is wrapped so a read-only transaction still gets its rows, with
+    #    no error to tip off the reader; the scan counter still catches that read.
+    #  - the cap bounds what a read-flood can write between two checks.
     cur.execute(
         sql.SQL(
             """
-            CREATE FUNCTION public.{f}() RETURNS SETOF public.{d}
+            CREATE FUNCTION {f}() RETURNS SETOF {d}
             LANGUAGE plpgsql VOLATILE SECURITY DEFINER
             SET search_path = pg_catalog, pg_temp
             AS $ff$
@@ -114,24 +225,29 @@ def create_decoy(cur, protected_table, coltypes, n_rows=3):
               v_role text := nullif(current_setting('role', true), 'none');
               v_addr text := host(inet_client_addr());
               v_app  text := nullif(current_setting('application_name', true), '');
+              v_src  text;
             BEGIN
+              v_src := concat_ws(' ', 'user=' || session_user, 'role=' || v_role,
+                                      'addr=' || coalesce(v_addr, 'local-socket'), 'app=' || v_app);
+              RAISE LOG 'falseflure: % (%)', {detail}, v_src;
               BEGIN
-                INSERT INTO public.falseflure_alerts
-                       (kind, detail, source, db_user, db_role, client_addr, app_name, reported)
-                VALUES ('DECOY_READ', {detail},
-                        concat_ws(' ', 'user=' || session_user, 'role=' || v_role,
-                                       'addr=' || coalesce(v_addr, 'local-socket'), 'app=' || v_app),
-                        session_user, v_role, v_addr, v_app, false);
+                IF NOT EXISTS (SELECT 1 FROM falseflure.alerts WHERE NOT reported OFFSET {cap}) THEN
+                  INSERT INTO falseflure.alerts
+                         (kind, detail, source, db_user, db_role, client_addr, app_name, reported)
+                  VALUES ('DECOY_READ', {detail}, v_src, session_user, v_role, v_addr, v_app, false);
+                END IF;
               EXCEPTION WHEN OTHERS THEN
                 NULL;
               END;
-              RETURN QUERY SELECT * FROM public.{d};
+              RETURN QUERY SELECT * FROM {d};
             END
             $ff$
             """
-        ).format(f=f, d=d, detail=sql.Literal(f"decoy '{view}' was read"))
+        ).format(f=f, d=d, detail=sql.Literal(f"decoy '{lure}' was read"),
+                 cap=sql.Literal(max(monitor.ALERT_CAP - 1, 0)))
     )
-    cur.execute(sql.SQL("CREATE VIEW public.{} AS SELECT * FROM public.{}()").format(v, f))
+    cur.execute(sql.SQL("GRANT EXECUTE ON FUNCTION {}() TO PUBLIC").format(f))
+    cur.execute(sql.SQL("CREATE VIEW {} AS SELECT * FROM {}()").format(v, f))
     # The lure must be reachable by whoever is snooping; it only holds fake data.
-    cur.execute(sql.SQL("GRANT SELECT ON public.{} TO PUBLIC").format(v))
-    return view, data, decoy_keys
+    cur.execute(sql.SQL("GRANT SELECT ON {} TO PUBLIC").format(v))
+    return {"lure": lure, "data": data, "fn": func, "keys": decoy_keys, "rows": n_rows}
