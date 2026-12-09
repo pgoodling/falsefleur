@@ -27,15 +27,27 @@ This installs the `ff` command.
 ## Use
 
 ```bash
-ff init   postgresql://user:pass@host:5432/db   # self-configure: place a decoy, learn the baseline
-ff watch  postgresql://user:pass@host:5432/db   # monitor continuously (production mode)
-ff check  postgresql://user:pass@host:5432/db   # one point-in-time scan (for cron / testing)
-ff demo   postgresql://user:pass@host:5432/db   # simulate an attacker, watch alerts fire
-ff status postgresql://user:pass@host:5432/db   # show what is installed
+ff init    postgresql://user:pass@host:5432/db   # self-configure: place a decoy, learn the baseline
+ff watch   postgresql://user:pass@host:5432/db   # monitor continuously (production mode)
+ff check   postgresql://user:pass@host:5432/db   # one point-in-time scan (for cron / testing)
+ff respond postgresql://user:pass@host:5432/db   # what to do about recent alerts (remediation briefing)
+ff demo    postgresql://user:pass@host:5432/db   # simulate an attacker, watch alerts fire
+ff status  postgresql://user:pass@host:5432/db   # show what is installed
 ```
 
 Alerts print to the console and to falsefleur's own alert-log table. Set
-`FALSEFLEUR_WEBHOOK=<url>` to also POST each alert as JSON.
+`FALSEFLEUR_WEBHOOK=<url>` to also POST each alert as JSON (now including a
+`severity` and a structured `response` plan).
+
+### When something fires: `ff respond`
+
+Detection without a next step is just anxiety. `ff respond` reads the alert log and
+prints a prioritized briefing — most urgent first — that says what each alert means
+and gives ready-to-run commands filled in with the actual attribution. For a decoy
+read by role `scout`, for example, it hands you the exact SQL to see that role's live
+sessions, terminate them, disable the login and rotate the secret, and review what
+else the role can reach. The same plan (with a `severity`) rides along in the webhook
+JSON, and a one-line headline appears under each live alert.
 
 ### Running in production
 

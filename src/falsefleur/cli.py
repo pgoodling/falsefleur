@@ -5,10 +5,11 @@ Commands:
                   the decoy-read baseline and the query-shape baseline.
   check  <conn>   Detect decoy reads, tampering, decoy-credential use, and new
                   query shapes (one point-in-time scan).
-  watch  <conn>   Run check continuously (production mode): the resilient loop
+  watch   <conn>  Run check continuously (production mode): the resilient loop
                   that actually surfaces intrusions. Stops on Ctrl-C/SIGTERM.
-  demo   <conn>   Simulate an attacker touching the decoy, then run check.
-  status <conn>   Show what is installed.
+  respond <conn>  Turn recent alerts into a prioritized remediation briefing.
+  demo    <conn>  Simulate an attacker touching the decoy, then run check.
+  status  <conn>  Show what is installed.
 
 <conn> is a Postgres URL, e.g. postgresql://user:pass@host:5432/dbname
 """
@@ -21,7 +22,7 @@ import time
 import psycopg
 from psycopg import sql
 
-from . import __version__, monitor
+from . import __version__, monitor, response
 from .alerts import alert, now
 from .decoy import create_decoy, drop_decoys
 from .schema import column_types, score_tables
@@ -319,6 +320,34 @@ def cmd_status(conn):
         print(f"\nalerts recorded so far: {monitor.alert_stats(cur, state['schema'])[0]}")
 
 
+def cmd_respond(conn, limit=20):
+    """Turn recent alerts into a prioritized 'what do I do now' briefing.
+
+    Read-only: it reads the alert log and prints a plan per alert, most urgent
+    first. This is the response coach a non-expert opens when their phone buzzes.
+    """
+    state = load_state()
+    if not state or "schema" not in state:
+        print("Not initialized. Run: ff init <conn>")
+        return
+    with psycopg.connect(conn, autocommit=True) as c:
+        rows = monitor.recent_alerts(c.cursor(), state["schema"], limit)
+    if not rows:
+        print("No alerts recorded. Nothing to respond to -- the deception is quiet.")
+        return
+    rows.sort(key=lambda r: (response.SEVERITY_ORDER.get(response.advice(r["kind"], r)["severity"], 9),
+                             -r["id"]))
+    print(f"falsefleur response briefing -- {len(rows)} recent alert(s), most urgent first:\n")
+    for r in rows:
+        plan = response.advice(r["kind"], r)
+        who = r.get("db_user") or "?"
+        frm = r.get("client_addr") or "?"
+        print(f"[{plan['severity'].upper()}] {r['kind']}  "
+              f"({r['fired_at']:%Y-%m-%d %H:%M:%SZ})  user={who} from={frm}")
+        print(response.format_plan(plan, indent="   "))
+        print()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="ff", description="falsefleur -- self-configuring deception for Postgres")
     parser.add_argument("--version", action="version", version=f"falsefleur {__version__}")
@@ -330,9 +359,14 @@ def main(argv=None):
     pw.add_argument("conn", help="Postgres URL, e.g. postgresql://user:pass@host:5432/db")
     pw.add_argument("--interval", type=float, default=15.0,
                     help="seconds between checks (default 15; minimum 1)")
+    pr = sub.add_parser("respond", help="remediation briefing for recent alerts")
+    pr.add_argument("conn", help="Postgres URL, e.g. postgresql://user:pass@host:5432/db")
+    pr.add_argument("--limit", type=int, default=20, help="how many recent alerts to brief (default 20)")
     args = parser.parse_args(argv)
     if args.command == "watch":
         cmd_watch(args.conn, args.interval)
+    elif args.command == "respond":
+        cmd_respond(args.conn, args.limit)
     else:
         {"init": cmd_init, "check": cmd_check, "demo": cmd_demo, "status": cmd_status}[args.command](args.conn)
 
