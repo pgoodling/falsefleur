@@ -4,7 +4,9 @@ Commands:
   init   <conn>   Read schema, auto-place a decoy + decoy credential, capture
                   the decoy-read baseline and the query-shape baseline.
   check  <conn>   Detect decoy reads, tampering, decoy-credential use, and new
-                  query shapes.
+                  query shapes (one point-in-time scan).
+  watch  <conn>   Run check continuously (production mode): the resilient loop
+                  that actually surfaces intrusions. Stops on Ctrl-C/SIGTERM.
   demo   <conn>   Simulate an attacker touching the decoy, then run check.
   status <conn>   Show what is installed.
 
@@ -12,6 +14,9 @@ Commands:
 """
 import argparse
 import json
+import signal
+import sys
+import time
 
 import psycopg
 from psycopg import sql
@@ -118,7 +123,7 @@ def cmd_init(conn):
 
     save_state(state)
     print(f"\nState written to {state_mod.STATE_FILE}. Deception is live. "
-          "Run 'ff check' to detect, 'ff demo' to see it fire.")
+          "Run 'ff watch' to monitor continuously, 'ff demo' to see it fire.")
 
 
 def cmd_check(conn, quiet=False):
@@ -212,6 +217,74 @@ def cmd_check(conn, quiet=False):
     return fired
 
 
+def cmd_watch(conn, interval=15.0):
+    """Run `check` on a loop until stopped -- this is how the tool runs in production.
+
+    A single `check` is a point-in-time scan; nobody runs it by hand every few
+    seconds, so on its own the tool detects nothing between invocations. This loop
+    is the detector. Decoy reads are logged the instant they happen (by the decoy's
+    own function); `watch` is what surfaces them -- and the counter, credential, and
+    query-shape signals -- to your console and webhook with low latency.
+
+    Resilient by design: each tick opens a fresh connection, and a transient error
+    (database restart, network blip) is logged and retried rather than fatal, so
+    monitoring survives a bounce of the database. Stops cleanly on Ctrl-C or SIGTERM
+    (so `systemctl stop` / `docker stop` shut it down without a traceback).
+    """
+    state = load_state()
+    if not state or "schema" not in state:
+        print("Not initialized. Run: ff init <conn>")
+        return
+    interval = max(1.0, float(interval))
+
+    # A daemon's output usually goes to a logfile or pipe, where stdout is
+    # block-buffered -- alerts would sit unseen in the buffer. Flush per line so
+    # they reach the log (and the operator) the moment they're printed.
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
+
+    stopping = {"flag": False}
+    def _stop(_signum, _frame):
+        stopping["flag"] = True
+    try:  # SIGTERM only exists / is settable on the main thread of some platforms
+        signal.signal(signal.SIGTERM, _stop)
+    except (ValueError, AttributeError, OSError):
+        pass
+
+    print(f"[watch] {now()}  monitoring '{state.get('decoy_table','?')}' every "
+          f"{interval:g}s. Ctrl-C to stop.")
+    checks = total_alerts = 0
+    last_beat = time.monotonic()
+    HEARTBEAT = 300.0  # seconds of quiet before a "still alive" line
+    try:
+        while not stopping["flag"]:
+            start = time.monotonic()
+            try:
+                fired = cmd_check(conn, quiet=True)
+                checks += 1
+                total_alerts += fired
+                if fired:
+                    last_beat = time.monotonic()  # real events are their own heartbeat
+                elif time.monotonic() - last_beat >= HEARTBEAT:
+                    print(f"[watch] {now()}  alive; {checks} checks, {total_alerts} alert(s) so far.")
+                    last_beat = time.monotonic()
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:  # noqa: BLE001 - monitoring must outlive a transient error
+                print(f"[watch] {now()}  check failed ({type(e).__name__}: {e}); retrying in {interval:g}s")
+            # sleep the rest of the interval, waking promptly if asked to stop
+            remaining = max(0.0, interval - (time.monotonic() - start))
+            while remaining > 0 and not stopping["flag"]:
+                step = min(0.5, remaining)
+                time.sleep(step)
+                remaining -= step
+    except KeyboardInterrupt:
+        pass
+    print(f"\n[watch] {now()}  stopped after {checks} checks, {total_alerts} alert(s).")
+
+
 def cmd_demo(conn):
     state = load_state()
     if not state:
@@ -253,8 +326,15 @@ def main(argv=None):
     for name in ("init", "check", "demo", "status"):
         p = sub.add_parser(name, help=f"{name} the deception")
         p.add_argument("conn", help="Postgres URL, e.g. postgresql://user:pass@host:5432/db")
+    pw = sub.add_parser("watch", help="run check continuously (production mode)")
+    pw.add_argument("conn", help="Postgres URL, e.g. postgresql://user:pass@host:5432/db")
+    pw.add_argument("--interval", type=float, default=15.0,
+                    help="seconds between checks (default 15; minimum 1)")
     args = parser.parse_args(argv)
-    {"init": cmd_init, "check": cmd_check, "demo": cmd_demo, "status": cmd_status}[args.command](args.conn)
+    if args.command == "watch":
+        cmd_watch(args.conn, args.interval)
+    else:
+        {"init": cmd_init, "check": cmd_check, "demo": cmd_demo, "status": cmd_status}[args.command](args.conn)
 
 
 if __name__ == "__main__":
