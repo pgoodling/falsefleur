@@ -36,6 +36,14 @@ class Env:
     def lure(self):
         return sql.Identifier(self.state["decoy_table"])
 
+    @property
+    def schema(self):
+        return self.state["schema"]
+
+    def q(self, name):
+        """A schema-qualified identifier inside this install's (random) schema."""
+        return sql.Identifier(self.schema, name)
+
     def of_kind(self, kind):
         return [a for a in self.fired if a["kind"] == kind]
 

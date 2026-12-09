@@ -26,8 +26,8 @@ def test_decoy_read_alert_carries_user_address_and_timestamp(env):
     # the same attribution is persisted in the alert log
     db_user, client_addr, our_addr, fired_epoch, reported = env.run(
         env.owner,
-        "SELECT db_user, client_addr, host(inet_client_addr()), extract(epoch FROM fired_at), reported "
-        "FROM falseflure.alerts WHERE kind = 'DECOY_READ'",
+        sql.SQL("SELECT db_user, client_addr, host(inet_client_addr()), extract(epoch FROM fired_at), reported "
+                "FROM {} WHERE kind = 'DECOY_READ'").format(env.q("alerts")),
     )[0]
     assert db_user == env.attacker_role
     assert client_addr == our_addr  # TCP: a real address; unix socket: both NULL
@@ -70,7 +70,8 @@ def test_normal_traffic_never_fires_decoy_read(env):
     env.settle()
     assert env.of_kind("DECOY_READ") == []
     assert env.of_kind("DECOY_TAMPERED") == []
-    assert env.run(env.owner, "SELECT count(*) FROM falseflure.alerts WHERE kind = 'DECOY_READ'")[0][0] == 0
+    assert env.run(env.owner, sql.SQL("SELECT count(*) FROM {} WHERE kind = 'DECOY_READ'")
+                   .format(env.q("alerts")))[0][0] == 0
 
 
 def test_lure_name_is_natural_and_changes_between_installs(env):

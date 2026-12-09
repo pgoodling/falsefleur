@@ -66,21 +66,25 @@ This attacker cannot be stopped inside the database; the goal is to notice.
     API (e.g. Supabase) it is reachable there.
 12. **The state file is local and unauthenticated.** Whoever can edit it can blind
     `check`.
-13. **The `falseflure` schema name is discoverable.** A low-privilege role cannot
-    read anything in it, but `pg_namespace`/`pg_class` reveal that the schema and
-    objects like `alerts_pkey` exist (confirmed in the black-box run below). A reader
-    who knows the tool then knows it is installed, and can guess that the newest view
-    in `public` is the lure to avoid — which partly undoes the random lure naming.
-    Hardening: give the schema a random, non-product name per install too.
+13. **A non-standard schema is visible, though it no longer names the product.**
+    The schema name is now random per install (e.g. `_310e08b5bd3f`), so
+    `pg_namespace` no longer reveals that *falseflure* is installed, and the black-box
+    run below confirms no product-named schema leaks. A low-privilege role still can't
+    read anything in it. Residual: a reader of `pg_namespace` sees that *some* extra
+    schema exists — you cannot hide a schema's existence from someone who can read the
+    catalog — so a very determined attacker may still infer that something is watching.
+    Reducing that further (e.g. a name that mimics a common extension's) is possible
+    but has diminishing returns.
 
 ## Black-box exercise
 
 `scratchpad/redteam_blackbox.py` (see `docs/validation/redteam-blackbox.md`) plays an
 attacker holding only one low-privilege login, with no source and no state file. In a
 run on 2026-12-09 it: enumerated `public`; inspected view definitions to flag likely
-traps; read the lure committed, rolled-back and read-only; tried to reach
-`falseflure.alerts` directly; and dumped every real table while avoiding the flagged
-trap. falseflure caught every data access — the committed lure read with full
+traps; read the lure committed, rolled-back and read-only; guessed the old product
+schema name and enumerated schemas; and dumped every real table while avoiding the
+flagged trap. falseflure caught every data access — the committed lure read with full
 attribution, the uncommitted lure reads via the scan counter without attribution, and
-all recon and real-table dumps as new query shapes. Direct access to `falseflure.alerts`
-was refused. The only new finding was gap 13 above.
+all recon and real-table dumps as new query shapes. Guessing `falseflure.*` failed (the
+schema is random), and no product-named schema was visible. The install's own schema
+could not be read.

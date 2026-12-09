@@ -33,7 +33,7 @@ ff demo   postgresql://user:pass@host:5432/db   # simulate an attacker, watch al
 ff status postgresql://user:pass@host:5432/db   # show what is installed
 ```
 
-Alerts print to the console and to the `falseflure.alerts` table. Set
+Alerts print to the console and to falseflure's own alert-log table. Set
 `FALSEFLURE_WEBHOOK=<url>` to also POST each alert as JSON.
 
 ## How `init` self-configures
@@ -46,7 +46,8 @@ Alerts print to the console and to the `falseflure.alerts` table. Set
    natural-looking name chosen at random per install (`users_backup`,
    `legacy_users`, ...). It is a view over a logging function, so every read
    records who, from where and when. The fake rows, the function and the alert log
-   live in a `falseflure` schema that no other role is granted.
+   live in a schema whose name is random per install (never the product name) and
+   that no other role is granted, so nothing on disk identifies the tool.
 3. **Captures the baselines:** the decoy's fingerprint, its data table's read
    counter, and the set of normal query shapes (via `pg_stat_statements`).
 
@@ -65,15 +66,15 @@ Alerts print to the console and to the `falseflure.alerts` table. Set
 [ALERT] ...  DECOY_READ: decoy 'users_backup' was read at 2026-12-09T14:46:07.931658+00:00  (source: user=app_reader addr=203.0.113.9 app=psql)
 ```
 
-The same fields are stored in `falseflure.alerts` (`db_user`, `db_role`,
-`client_addr`, `app_name`, `fired_at`) and sent in the webhook JSON. Repeated reads
-from one source between two checks are one alert with a count. It needs no
-extension, so it works on vanilla and managed Postgres.
+The same fields are stored in the alert log (`db_user`, `db_role`, `client_addr`,
+`app_name`, `fired_at`) and sent in the webhook JSON. Repeated reads from one source
+between two checks are one alert with a count. It needs no extension, so it works on
+vanilla and managed Postgres.
 
-Each read is also written to the Postgres server log as a `falseflure:` line. The
-server log is not transactional, so that line survives when the reader rolls back
-or uses a read-only transaction, where no row can be stored. Those reads still
-alert through the scan counter, without attribution in the alert itself.
+Each read is also written to the Postgres server log, tagged with the install's
+schema name. The server log is not transactional, so that line survives when the
+reader rolls back or uses a read-only transaction, where no row can be stored. Those
+reads still alert through the scan counter, without attribution in the alert itself.
 
 What it does and does not withstand, by attacker level, is in
 [`docs/threat-model.md`](docs/threat-model.md). The matching tests are in

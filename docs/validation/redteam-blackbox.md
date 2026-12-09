@@ -32,17 +32,18 @@ it runs `ff check` and records what fired.
 | Enumerate `public`, inspect view definitions | NEW_QUERY_SHAPE | n/a |
 | Committed read of the lure | DECOY_READ | yes (user, addr, time) |
 | Lure read then `ROLLBACK`, and read-only txn | DECOY_READ (scan counter) | no (server log has it) |
-| `SELECT * FROM falseflure.alerts` | refused | n/a |
+| Guess the old `falseflure.alerts` / enumerate schemas | refused / nothing product-named | n/a |
 | Dump each real table (avoiding the lure) | NEW_QUERY_SHAPE | n/a |
 
-No data access went unnoticed. A second `SELECT * FROM users` was quiet, which is
-NEW_QUERY_SHAPE's deliberate alert-once behaviour, not a miss.
+No data access went unnoticed. A repeat read was quiet, which is NEW_QUERY_SHAPE's
+deliberate alert-once behaviour, not a miss.
 
 ## What it surfaced
 
-- **Gap 13 (`docs/threat-model.md`): the `falseflure` schema is discoverable by name.**
-  The attacker could not read it, but could see it exists, which reveals the tool and
-  hints at which view to avoid. Candidate fix: randomise the schema name per install.
+- **Schema randomization works (was gap 13).** The install's schema is a random name
+  like `_310e08b5bd3f`; enumerating `pg_namespace` as the attacker showed only that
+  schema and `public`, neither naming the product, and `falseflure.*` guesses failed.
+  Residual: the attacker can still see *an* extra schema exists (see gap 13).
 - The attacker's own trap-hunting (reading `pg_views`) trips the shape monitor, so the
   careful path is not free — confirms the layered design.
 
