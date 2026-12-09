@@ -28,13 +28,33 @@ This installs the `ff` command.
 
 ```bash
 ff init   postgresql://user:pass@host:5432/db   # self-configure: place a decoy, learn the baseline
-ff check  postgresql://user:pass@host:5432/db   # detect decoy reads, decoy-cred use, new query shapes
+ff watch  postgresql://user:pass@host:5432/db   # monitor continuously (production mode)
+ff check  postgresql://user:pass@host:5432/db   # one point-in-time scan (for cron / testing)
 ff demo   postgresql://user:pass@host:5432/db   # simulate an attacker, watch alerts fire
 ff status postgresql://user:pass@host:5432/db   # show what is installed
 ```
 
 Alerts print to the console and to falsefleur's own alert-log table. Set
 `FALSEFLEUR_WEBHOOK=<url>` to also POST each alert as JSON.
+
+### Running in production
+
+A single `check` is a point-in-time scan — nobody runs it by hand every few
+seconds, so on its own it detects nothing *between* invocations. **`ff watch` is
+the detector**: it loops `check` (default every 15s, `--interval N` to change),
+surfacing decoy reads and the other signals to your console and webhook with low
+latency. It is resilient — a database restart or network blip is logged and
+retried, not fatal — and stops cleanly on Ctrl-C or `SIGTERM`, so a process
+manager can supervise it:
+
+```bash
+# systemd:  ExecStart=/path/to/ff watch postgresql://.../db --interval 10
+# docker:   CMD ["ff", "watch", "postgresql://.../db"]
+# quick:    nohup ff watch postgresql://.../db >> ff.log 2>&1 &
+```
+
+(Decoy reads are logged the instant they happen by the decoy itself; `watch`
+governs how quickly they're surfaced and alerted, not whether they're captured.)
 
 ## How `init` self-configures
 
