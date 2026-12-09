@@ -1,6 +1,6 @@
-# Threat model: what falseflur withstands, and what it does not
+# Threat model: what falsefleur withstands, and what it does not
 
-falseflur is a smoke detector, not a lock. It promises to notice an intruder, not
+falsefleur is a smoke detector, not a lock. It promises to notice an intruder, not
 to stop one. This page says which intruders it notices. Every row is backed by a
 test in `tests/test_redteam.py`; a bypass someone finds becomes a new test there.
 
@@ -14,11 +14,11 @@ The design assumes the attacker has read this page and the source.
 | Spoof `application_name` | Still attributed to the real session user |
 | Read inside a transaction that is rolled back, or read-only | Alert without attribution; who/where is in the server log line |
 | Flood the lure with reads | Log rows capped per check interval; one alert per source with a count; the rest counted |
-| Read the fake rows or call the logging function directly, skipping the lure | Refused (no access to the `falseflur` schema) |
+| Read the fake rows or call the logging function directly, skipping the lure | Refused (no access to the `falsefleur` schema) |
 | Read, delete or truncate the alert log | Refused |
 | Drop or redefine the lure or its function | Refused |
 | Reset statistics, silence the server log | Refused |
-| Hide a query from the shape monitor by mentioning falseflur's objects in a comment | No effect; alerts as a new shape |
+| Hide a query from the shape monitor by mentioning falsefleur's objects in a comment | No effect; alerts as a new shape |
 
 ## Level 2: the role that owns the schema (stolen admin or migration credential)
 
@@ -68,7 +68,7 @@ This attacker cannot be stopped inside the database; the goal is to notice.
     `check`.
 13. **A non-standard schema is visible, though it no longer names the product.**
     The schema name is now random per install (e.g. `_310e08b5bd3f`), so
-    `pg_namespace` no longer reveals that *falseflur* is installed, and the black-box
+    `pg_namespace` no longer reveals that *falsefleur* is installed, and the black-box
     run below confirms no product-named schema leaks. A low-privilege role still can't
     read anything in it. Residual: a reader of `pg_namespace` sees that *some* extra
     schema exists — you cannot hide a schema's existence from someone who can read the
@@ -83,8 +83,8 @@ attacker holding only one low-privilege login, with no source and no state file.
 run on 2026-12-09 it: enumerated `public`; inspected view definitions to flag likely
 traps; read the lure committed, rolled-back and read-only; guessed the old product
 schema name and enumerated schemas; and dumped every real table while avoiding the
-flagged trap. falseflur caught every data access — the committed lure read with full
+flagged trap. falsefleur caught every data access — the committed lure read with full
 attribution, the uncommitted lure reads via the scan counter without attribution, and
-all recon and real-table dumps as new query shapes. Guessing `falseflur.*` failed (the
+all recon and real-table dumps as new query shapes. Guessing `falsefleur.*` failed (the
 schema is random), and no product-named schema was visible. The install's own schema
 could not be read.

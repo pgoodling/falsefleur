@@ -5,7 +5,7 @@ import time
 
 from psycopg import sql
 
-from falseflur import cli, decoy, monitor
+from falsefleur import cli, decoy, monitor
 
 
 def test_decoy_read_alert_carries_user_address_and_timestamp(env):
@@ -85,7 +85,7 @@ def test_lure_name_is_natural_and_changes_between_installs(env):
     # nothing an attacker can list carries a tell-tale name, and re-init left one lure
     visible = env.run(env.attacker, "SELECT relname FROM pg_class c JOIN pg_namespace n "
                                     "ON n.oid = c.relnamespace WHERE n.nspname = 'public'")
-    assert not [r[0] for r in visible if "decoy" in r[0].lower() or "falseflur" in r[0].lower()]
+    assert not [r[0] for r in visible if "decoy" in r[0].lower() or "falsefleur" in r[0].lower()]
     assert env.run(env.owner, "SELECT count(*) FROM pg_views WHERE schemaname = 'public' "
                               "AND viewname <> 'pg_stat_statements'"
                               " AND viewname NOT LIKE 'pg\\_stat\\_statements%'")[0][0] == 1
