@@ -87,9 +87,10 @@ Underused: pressing→hostile-to-automation tarpits; offside trap→tripwire tri
 - Upgrade scattered decoys into a designed path: heavily watch the real doors (admin panel, API), leave the decoy door slightly easier, attackers walk into the monitored lane on their own.
 - You don't block them, you choose where they go. Coherent product story, not just a feature. Rarely sold to small teams.
 
-### 6. Response coach ("call the play")
+### 6. Response coach ("call the play")  [BUILT — see response.py, `ff respond`]
 - Turn a detection into a plain next step ("this key was used from an unknown place — here's how to kill it").
 - Not novel technically, but it's the gap that makes every other idea usable for a small business. Detection without a response plan is just anxiety.
+- BUILT: response.advice(kind, attribution) maps each alert kind to a prioritized plan (severity + meaning + numbered steps with ready-to-run commands) filled from the captured attribution; role names/addresses are quoted/escaped as SQL identifiers/literals and attacker free-text (app name, raw query) is never interpolated into a command. Surfaced three ways: a one-line headline under each live alert, a structured `response` object in the webhook JSON, and `ff respond` (a read-only briefing over the alert log, most urgent first). Covered by test_response.py (pure + live).
 
 ### 7. Movement + quarantine (shape-shifting defense)
 This is moving target defense (MTD) — a real field. Your mattress→safe→different-safe analogy = MTD.

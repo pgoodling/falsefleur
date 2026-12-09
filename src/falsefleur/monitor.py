@@ -131,6 +131,23 @@ def alert_stats(cur, schema):
     return tuple(cur.fetchone())
 
 
+_ALERT_COLS = ("id", "fired_at", "kind", "detail", "source",
+               "db_user", "db_role", "client_addr", "app_name")
+
+
+def recent_alerts(cur, schema, limit=20):
+    """The most recent alerts (excluding INIT), newest first, as dicts.
+
+    Each dict carries the attribution columns, so the response coach can fill its
+    commands from a logged alert exactly as it does from a live one.
+    """
+    cur.execute(sql.SQL(
+        "SELECT id, fired_at, kind, detail, source, db_user, db_role, client_addr, app_name "
+        "FROM {} WHERE kind <> 'INIT' ORDER BY id DESC LIMIT %s").format(alerts_ident(schema)),
+        (limit,))
+    return [dict(zip(_ALERT_COLS, r)) for r in cur.fetchall()]
+
+
 def claim_decoy_reads(cur, schema):
     """Atomically take the per-event decoy reads logged since the last call.
 
