@@ -40,19 +40,44 @@ Alerts print to the console and to a `falseflure_alerts` table. Set
 
 1. **Reads the schema** and scores each real base table by column-name sensitivity
    (password / api_key / token / ssn / card score high; email / phone lower).
-2. **Picks the most valuable-looking table** and **creates a decoy table that mimics
+2. **Picks the most valuable-looking table** and **creates a decoy that mimics
    its shape**, seeded with juicy-looking fake rows (and a decoy credential if the
-   table has a key-like column).
-3. **Captures two baselines:** the decoy table's read counter and the set of normal
-   query shapes (via `pg_stat_statements`).
+   table has a key-like column). The decoy `_decoy_<table>` is a view over a logging
+   function, so every read records who, from where and when; the fake rows live in
+   a locked-down `_decoy_<table>_data` table.
+3. **Captures two baselines:** the decoy data table's read counter and the set of
+   normal query shapes (via `pg_stat_statements`).
 
 ## What `check` detects
 
 | Signal | Catches |
 |---|---|
-| `DECOY_READ` | Anyone reading the decoy table (deterministic tripwire). |
+| `DECOY_READ` | Anyone reading the decoy (deterministic tripwire). One alert per read, carrying the session user, effective role, client address, application name and timestamp. |
 | `DECOY_CREDENTIAL_USE` | A planted decoy key surfacing in a query (best-effort). |
 | `NEW_QUERY_SHAPE` | A query shape the app never issues: SQLi, bulk dumps, schema enumeration, exfil. Each new shape alerts once. |
+
+### Attribution on `DECOY_READ`
+
+```
+[ALERT] ...  DECOY_READ: decoy '_decoy_users' was read at 2026-12-09T14:46:07.931658+00:00  (source: user=app_reader addr=203.0.113.9 app=psql)
+```
+
+The same fields are stored in `falseflure_alerts` (`db_user`, `db_role`,
+`client_addr`, `app_name`, `fired_at`) and sent in the webhook JSON. It needs no
+extension, so it works on vanilla and managed Postgres. Limits:
+
+- `client_addr` is what Postgres sees: empty for unix-socket connections, and the
+  pooler's or API gateway's address when the client connects through one.
+- The table owner or a superuser can read `_decoy_<table>_data` directly, skipping
+  the view. So can a read inside a read-only transaction, where nothing can be
+  logged. Both are still caught by the scan counter and alert as `DECOY_READ`
+  without attribution.
+- The decoy view is granted to `PUBLIC` so that a snooper can reach it. On
+  platforms that expose the `public` schema over an API (e.g. Supabase), the decoy
+  is reachable there too.
+
+Run the end-to-end test against a throwaway Postgres with
+`FALSEFLURE_TEST_DSN=postgresql://postgres:<pw>@localhost:5432/postgres pytest`.
 
 ## What it does *not* catch (by design)
 

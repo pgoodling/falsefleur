@@ -21,15 +21,39 @@ from .schema import column_types, score_tables
 from .state import STATE_FILE, load_state, save_state
 
 
+def _report_decoy_reads(cur):
+    """Surface per-event decoy reads logged by the decoy's logging function.
+
+    Each carries who (session user, effective role), where (client address,
+    application name) and when (the database's clock at the read).
+    Returns the number of events surfaced.
+    """
+    events = monitor.claim_decoy_reads(cur)
+    for e in events:
+        at = e["fired_at"].isoformat()
+        alert(
+            "DECOY_READ",
+            f"{e['detail']} at {at}",
+            source=e["source"] or "",
+            extra={
+                "read_at": at,
+                "db_user": e["db_user"],
+                "db_role": e["db_role"],
+                "client_addr": e["client_addr"],
+                "app_name": e["app_name"],
+                "alert_id": e["id"],
+            },
+        )
+    return len(events)
+
+
 def cmd_init(conn):
     state = {"created_at": now(), "conn_sanitized": conn.split("@")[-1]}
     with psycopg.connect(conn, autocommit=True) as c:
         cur = c.cursor()
-        cur.execute(
-            """CREATE TABLE IF NOT EXISTS falseflure_alerts(
-                   id serial PRIMARY KEY, fired_at timestamptz DEFAULT clock_timestamp(),
-                   kind text, detail text, source text)"""
-        )
+        monitor.ensure_alerts_table(cur)
+        # A re-init rebuilds the decoy; don't lose reads logged against the old one.
+        _report_decoy_reads(cur)
 
         # 1. self-configure: find the most valuable-looking table
         scored = score_tables(cur)
@@ -45,15 +69,19 @@ def cmd_init(conn):
 
         # 2. build a decoy table that mimics it (never reads the decoy -- see decoy.py)
         coltypes = column_types(cur, top_tbl)
-        decoy, decoy_keys = create_decoy(cur, top_tbl, coltypes)
+        decoy, decoy_data, decoy_keys = create_decoy(cur, top_tbl, coltypes)
         state["decoy_table"] = decoy
+        state["decoy_data_table"] = decoy_data
         state["decoy_keys"] = decoy_keys
-        print(f"-> Created decoy table '{decoy}' with 3 rows mimicking '{top_tbl}'.")
+        print(f"-> Created decoy '{decoy}' with 3 rows mimicking '{top_tbl}'.")
+        print("   Every read of it is logged with user, client address and timestamp.")
         if decoy_keys:
             print(f"-> Planted {len(decoy_keys)} decoy credential(s) inside it.")
 
-        # 3. baseline: decoy-read counter (mechanism E)
-        state["decoy_read_baseline"] = monitor.read_counter(cur, decoy)
+        # 3. baseline: scan counter on the decoy's data table (mechanism E). It backs
+        #    the logging view: a read that bypasses the view still moves this counter.
+        state["decoy_read_baseline"] = monitor.read_counter(cur, decoy_data)
+        state["decoy_reads_pending"] = 0
 
         # 4. baseline: query shapes (layer-2 monitor), if pg_stat_statements present
         state["pgss"] = monitor.pgss_available(cur)
@@ -79,15 +107,38 @@ def cmd_check(conn, quiet=False):
         cur = c.cursor()
         decoy = state["decoy_table"]
 
-        # mechanism E: decoy table read since baseline?
-        cur_reads = monitor.read_counter(cur, decoy)
-        if cur_reads > state["decoy_read_baseline"]:
-            n = cur_reads - state["decoy_read_baseline"]
-            alert("DECOY_READ", f"decoy table '{decoy}' was read {n} time(s) since baseline")
-            cur.execute("INSERT INTO falseflure_alerts(kind,detail) VALUES(%s,%s)",
-                        ("DECOY_READ", f"{decoy} read {n}x"))
+        decoy_data = state.get("decoy_data_table")
+        if decoy_data:
+            # per-event capture: each read through the decoy view, with attribution
+            n_events = _report_decoy_reads(cur)
+            fired += n_events
+
+            # mechanism E backstop: counter movement the view did not account for
+            # means the data table was read directly (owner/superuser), bypassing it.
+            cur_reads = monitor.read_counter(cur, decoy_data)
+            pending, unattributed = monitor.reconcile_counter(
+                state["decoy_read_baseline"], cur_reads, state.get("decoy_reads_pending", 0), n_events
+            )
+            if unattributed > 0:
+                detail = (f"decoy data table '{decoy_data}' was read {unattributed} time(s) "
+                          "bypassing the logging view")
+                alert("DECOY_READ", detail, source="scan-counter (no attribution available)")
+                cur.execute("INSERT INTO falseflure_alerts(kind,detail,source) VALUES(%s,%s,%s)",
+                            ("DECOY_READ", detail, "scan-counter"))
+                fired += 1
             state["decoy_read_baseline"] = cur_reads  # re-baseline so we don't repeat-fire
-            fired += 1
+            state["decoy_reads_pending"] = pending
+        else:
+            # installed before per-event capture existed: counter only, no attribution
+            cur_reads = monitor.read_counter(cur, decoy)
+            if cur_reads > state["decoy_read_baseline"]:
+                n = cur_reads - state["decoy_read_baseline"]
+                alert("DECOY_READ", f"decoy table '{decoy}' was read {n} time(s) since baseline",
+                      source="scan-counter; re-run 'ff init' to capture who/when")
+                cur.execute("INSERT INTO falseflure_alerts(kind,detail) VALUES(%s,%s)",
+                            ("DECOY_READ", f"{decoy} read {n}x"))
+                state["decoy_read_baseline"] = cur_reads
+                fired += 1
 
         # mechanism C: a decoy credential surfacing in a query (best-effort)
         if state.get("pgss") and state.get("decoy_keys"):
