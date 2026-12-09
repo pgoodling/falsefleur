@@ -109,8 +109,10 @@ def cmd_init(conn):
         if state["pgss"]:
             state["learned_shapes"] = monitor.calibrate_shapes(cur)
             state["alerted_shapes"] = []
+            state["shape_scheme"] = monitor.SHAPE_SCHEME
             print(f"-> Learned {len(state['learned_shapes'])} existing query shapes as the baseline.")
-            print("   (run your app's normal traffic, then 'init' again to capture a fuller baseline.)")
+            print("   (IN-list length and ORDER BY column are normalized away, so the baseline")
+            print("    stays tight; run your app's normal traffic, then 'init' again for a fuller one.)")
         else:
             print("-> pg_stat_statements not available; query-shape monitor disabled (decoys still active).")
 
@@ -181,17 +183,26 @@ def cmd_check(conn, quiet=False):
                     monitor.record(cur, schema, "DECOY_CREDENTIAL_USE", k[:16])
                     fired += 1
 
-        # layer-2: new query shapes vs learned baseline (alert once each)
+        # layer-2: new normalized query shapes vs learned baseline (alert once each)
         if state.get("pgss"):
-            learned = set(state.get("learned_shapes", []))
-            alerted = set(state.get("alerted_shapes", []))
-            new = set(monitor.learn_shapes(cur)) - learned - alerted
-            if new:
-                for _qid, qtext in monitor.shape_texts(cur, new):
-                    alert("NEW_QUERY_SHAPE", f"unseen query shape: {qtext.strip()}")
-                    monitor.record(cur, schema, "NEW_QUERY_SHAPE", qtext.strip())
+            current = monitor.current_shapes(cur)  # {fingerprint: readable text}
+            if state.get("shape_scheme") != monitor.SHAPE_SCHEME:
+                # State predates this normalization scheme (or a schema bump): the old
+                # fingerprints are not comparable, so re-baseline silently rather than
+                # alert on every shape under the new scheme.
+                state["learned_shapes"] = list(current)
+                state["alerted_shapes"] = []
+                state["shape_scheme"] = monitor.SHAPE_SCHEME
+            else:
+                learned = set(state.get("learned_shapes", []))
+                alerted = set(state.get("alerted_shapes", []))
+                new = set(current) - learned - alerted
+                for fp in new:
+                    alert("NEW_QUERY_SHAPE", f"unseen query shape: {current[fp].strip()}")
+                    monitor.record(cur, schema, "NEW_QUERY_SHAPE", current[fp].strip())
                     fired += 1
-                state["alerted_shapes"] = list(alerted | {int(q) for q in new})
+                if new:
+                    state["alerted_shapes"] = list(alerted | new)
 
         state["alerts_count"], state["alerts_max_id"] = monitor.alert_stats(cur, schema)
 
