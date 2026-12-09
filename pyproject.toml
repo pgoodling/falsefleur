@@ -30,9 +30,9 @@ classifiers = [
 dependencies = ["psycopg[binary]>=3.1"]
 
 [project.urls]
-Homepage = "https://github.com/pgoodling/falseflure"
-Repository = "https://github.com/pgoodling/falseflure"
-Issues = "https://github.com/pgoodling/falseflure/issues"
+Homepage = "https://github.com/pgoodling/falsefleur"
+Repository = "https://github.com/pgoodling/falsefleur"
+Issues = "https://github.com/pgoodling/falsefleur/issues"
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
