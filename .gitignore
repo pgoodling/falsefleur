@@ -1,22 +1,23 @@
-# Python
+# Python build artifacts
+/dist/
+/build/
+*.egg-info/
 __pycache__/
 *.py[cod]
-*.egg-info/
-build/
-dist/
-.pytest_cache/
 
-# Virtual envs
+# Virtualenvs
 .venv/
 venv/
-env/
 
-# falseflure runtime state (contains the decoy layout; do not commit)
+# Test / tooling caches
+.pytest_cache/
+.ruff_cache/
+
+# Claude Code session/worktree storage (never part of the package)
+.claude/
+
+# falsefleur runtime state (never commit live schema/lure names)
+.falsefleur_state.json
 .falseflure_state.json
 .deceptor_state.json
-
-# OS / editor
-.DS_Store
-Thumbs.db
-.idea/
-.vscode/
+*_state.json
