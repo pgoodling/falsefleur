@@ -1,4 +1,4 @@
-"""falseflure command-line interface:  ff <command> <conn>
+"""falseflur command-line interface:  ff <command> <conn>
 
 Commands:
   init   <conn>   Read schema, auto-place a decoy + decoy credential, capture
@@ -125,7 +125,7 @@ def cmd_check(conn, quiet=False):
         print("Not initialized. Run: ff init <conn>")
         return 0
     if "decoy_fn" not in state or "schema" not in state:
-        print("State was written by an older falseflure. Re-run: ff init <conn>")
+        print("State was written by an older falseflur. Re-run: ff init <conn>")
         return 0
     fired = 0
     schema = state["schema"]
@@ -236,8 +236,8 @@ def cmd_status(conn):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="ff", description="falseflure -- self-configuring deception for Postgres")
-    parser.add_argument("--version", action="version", version=f"falseflure {__version__}")
+    parser = argparse.ArgumentParser(prog="ff", description="falseflur -- self-configuring deception for Postgres")
+    parser.add_argument("--version", action="version", version=f"falseflur {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("init", "check", "demo", "status"):
         p = sub.add_parser(name, help=f"{name} the deception")

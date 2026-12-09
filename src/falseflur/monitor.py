@@ -1,4 +1,4 @@
-"""Detection primitives built on falseflure's own alert log, pg_stat_user_tables
+"""Detection primitives built on falseflur's own alert log, pg_stat_user_tables
 and pg_stat_statements.
 
 Signals, validated separately (see docs/validation):
@@ -7,7 +7,7 @@ Signals, validated separately (see docs/validation):
   - new query shapes (layer-2 monitor)             -- abnormal access to real data
   - tampering        (decoy objects or alert rows removed/altered)
 
-Everything falseflure owns except the lure itself lives in one schema whose name
+Everything falseflur owns except the lure itself lives in one schema whose name
 is chosen at random per install (see resolve_schema) -- never the product name,
 so an attacker enumerating pg_namespace cannot tell the tool is present or which
 view is the lure. The name is kept in the state file; `check` reads it from there.
@@ -23,6 +23,9 @@ import secrets
 from psycopg import sql
 
 # Fixed name used before schema randomization; still recognized and adopted.
+# LEGACY-COMPAT: this literal matches a schema created by earlier installs (back
+# when the product was named "falseflure"). It MUST stay "falseflure" verbatim so
+# the adopt/upgrade path keeps finding those installs -- do NOT rename it.
 LEGACY_SCHEMA = "falseflure"
 
 # Unreported per-event rows the logging function will hold before it stops
@@ -51,7 +54,7 @@ def _schema_exists(cur, name):
 
 
 def find_managed_schema(cur):
-    """An already-installed falseflure schema, found by structure rather than by a
+    """An already-installed falseflur schema, found by structure rather than by a
     fixed name: a schema holding an `alerts` table with our `reported` column.
     Falls back to the legacy fixed name. Returns None if nothing is installed."""
     cur.execute(
@@ -86,6 +89,9 @@ def ensure_install(cur, schema):
     cur.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(ident))
     cur.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM PUBLIC").format(ident))
     # Adopt the first release's log, which lived at public.falseflure_alerts.
+    # LEGACY-COMPAT: "falseflure_alerts" is the object name earlier installs
+    # created; keep it verbatim (do NOT rename to falseflur_*) or the migration
+    # stops finding and adopting those tables.
     cur.execute("SELECT to_regclass('public.falseflure_alerts') IS NOT NULL")
     if cur.fetchone()[0] and not _alerts_exists(cur, schema):
         cur.execute(sql.SQL("ALTER TABLE public.falseflure_alerts SET SCHEMA {}").format(ident))

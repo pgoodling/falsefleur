@@ -1,8 +1,8 @@
 """Shared fixture for tests that need a real Postgres.
 
-Set FALSEFLURE_TEST_DSN to a superuser URL (e.g. a throwaway container):
+Set FALSEFLUR_TEST_DSN to a superuser URL (e.g. a throwaway container):
 
-    FALSEFLURE_TEST_DSN=postgresql://postgres:pass@localhost:5432/postgres pytest
+    FALSEFLUR_TEST_DSN=postgresql://postgres:pass@localhost:5432/postgres pytest
 
 Each test gets its own database and low-privilege "attacker" role, both dropped
 afterwards; nothing else on the server is touched. Tests using the `env`
@@ -18,9 +18,10 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from falseflure import cli, state as state_mod
+from falseflur import cli, state as state_mod
 
-DSN = os.environ.get("FALSEFLURE_TEST_DSN")
+# Accept the current env var; keep the pre-rename FALSEFLURE_TEST_DSN working too.
+DSN = os.environ.get("FALSEFLUR_TEST_DSN") or os.environ.get("FALSEFLURE_TEST_DSN")
 
 
 class Env:
@@ -83,10 +84,11 @@ class Env:
 def env(tmp_path, monkeypatch):
     """A fresh database with a small app schema, an attacker role, and `ff init` run."""
     if not DSN:
-        pytest.skip("FALSEFLURE_TEST_DSN not set")
+        pytest.skip("FALSEFLUR_TEST_DSN not set")
     suffix = secrets.token_hex(4)
     dbname, attacker, password = f"ff_test_{suffix}", f"ff_attacker_{suffix}", secrets.token_hex(8)
     monkeypatch.setattr(state_mod, "STATE_FILE", str(tmp_path / "state.json"))
+    monkeypatch.delenv("FALSEFLUR_WEBHOOK", raising=False)
     monkeypatch.delenv("FALSEFLURE_WEBHOOK", raising=False)
 
     fired = []

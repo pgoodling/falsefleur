@@ -6,9 +6,9 @@ The decoy is three objects, so that every read carries attribution:
 
   public.<lure>        VIEW -- the lure. A natural-looking name chosen at random
                        per install (e.g. users_backup). Readable by anyone.
-  falseflure.r_<hex>() FUNCTION (SECURITY DEFINER) -- logs who/where/when into
-                       falseflure.alerts and the server log, then returns the rows.
-  falseflure.d_<hex>   TABLE -- the fake rows. In a schema no other role is
+  <schema>.r_<hex>()   FUNCTION (SECURITY DEFINER) -- logs who/where/when into
+                       <schema>.alerts and the server log, then returns the rows.
+  <schema>.d_<hex>     TABLE -- the fake rows. In a schema no other role is
                        granted, so non-owners must go through the lure. Its scan
                        counter backs the lure: a read with no logged event still
                        fires, just without attribution.
@@ -135,13 +135,17 @@ def choose_lure_name(cur, protected_table):
 
 
 def drop_decoys(cur, schema):
-    """Remove every decoy falseflure has installed, whatever it was named.
+    """Remove every decoy falseflur has installed, whatever it was named.
 
     Dropping a logging function with CASCADE takes its lure view with it, so no
     record of past lure names is needed. Clears the install's own schema, the
     legacy fixed-name schema, and the public `_decoy_<t>...` layout of the first
     release. Never touches the `alerts` table.
     """
+    # LEGACY-COMPAT: monitor.LEGACY_SCHEMA and the `_decoy_%` LIKE patterns below
+    # match objects created by earlier installs (the first release's public
+    # `_decoy_<t>...` layout and its fixed-name schema). Keep them verbatim -- do
+    # NOT rename to falseflur_* -- or cleanup/upgrade stops finding old installs.
     schemas = [schema, monitor.LEGACY_SCHEMA]
     cur.execute(
         "SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "

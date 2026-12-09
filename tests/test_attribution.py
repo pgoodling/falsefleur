@@ -5,7 +5,7 @@ import time
 
 from psycopg import sql
 
-from falseflure import cli, decoy, monitor
+from falseflur import cli, decoy, monitor
 
 
 def test_decoy_read_alert_carries_user_address_and_timestamp(env):
@@ -85,7 +85,7 @@ def test_lure_name_is_natural_and_changes_between_installs(env):
     # nothing an attacker can list carries a tell-tale name, and re-init left one lure
     visible = env.run(env.attacker, "SELECT relname FROM pg_class c JOIN pg_namespace n "
                                     "ON n.oid = c.relnamespace WHERE n.nspname = 'public'")
-    assert not [r[0] for r in visible if "decoy" in r[0].lower() or "falseflure" in r[0].lower()]
+    assert not [r[0] for r in visible if "decoy" in r[0].lower() or "falseflur" in r[0].lower()]
     assert env.run(env.owner, "SELECT count(*) FROM pg_views WHERE schemaname = 'public' "
                               "AND viewname <> 'pg_stat_statements'"
                               " AND viewname NOT LIKE 'pg\\_stat\\_statements%'")[0][0] == 1
@@ -110,11 +110,11 @@ def test_fake_rows_look_real_and_keep_the_real_column_types(env):
 def test_upgrade_from_fixed_name_layout_removes_old_decoy(env):
     env.run(env.owner,
             "CREATE TABLE _decoy_users (id text)",
-            "CREATE TABLE falseflure_alerts_old (id int)")
+            "CREATE TABLE unrelated_alerts_old (id int)")
     cli.cmd_init(env.owner)
     left = env.run(env.owner, "SELECT count(*) FROM pg_class WHERE relname LIKE '\\_decoy\\_%'")[0][0]
     assert left == 0
-    assert env.run(env.owner, "SELECT to_regclass('falseflure_alerts_old') IS NOT NULL")[0][0]  # not ours: untouched
+    assert env.run(env.owner, "SELECT to_regclass('unrelated_alerts_old') IS NOT NULL")[0][0]  # not ours: untouched
 
 
 def test_reconcile_counter_handles_lagging_stats():
