@@ -24,7 +24,7 @@ from .state import load_state, save_state
 from . import state as state_mod
 
 
-def _report_decoy_reads(cur):
+def _report_decoy_reads(cur, schema):
     """Surface per-event decoy reads logged by the decoy's logging function.
 
     Reads are grouped by who made them (session user, effective role, client
@@ -33,7 +33,7 @@ def _report_decoy_reads(cur):
     Returns (alerts emitted, read events covered).
     """
     groups = {}
-    claimed = monitor.claim_decoy_reads(cur)
+    claimed = monitor.claim_decoy_reads(cur, schema)
     for e in claimed:
         groups.setdefault((e["detail"], e["source"]), []).append(e)
     for (detail, source), events in groups.items():
@@ -61,9 +61,13 @@ def cmd_init(conn):
     state = {"created_at": now(), "conn_sanitized": conn.split("@")[-1]}
     with psycopg.connect(conn, autocommit=True) as c:
         cur = c.cursor()
-        monitor.ensure_install(cur)
+        # One random, non-product schema name per install, reused on re-init and
+        # kept in state; nothing on disk identifies the tool by name.
+        schema = monitor.resolve_schema(cur, load_state().get("schema"))
+        state["schema"] = schema
+        monitor.ensure_install(cur, schema)
         # A re-init rebuilds the decoy; don't lose reads logged against the old one.
-        _report_decoy_reads(cur)
+        _report_decoy_reads(cur, schema)
 
         # 1. self-configure: find the most valuable-looking table
         scored = score_tables(cur)
@@ -78,8 +82,8 @@ def cmd_init(conn):
         print(f"\n-> Most valuable-looking table: '{top_tbl}' (score {top_score}). Mimicking it as a decoy.")
 
         # 2. build a decoy that mimics it (never reads the decoy -- see decoy.py)
-        drop_decoys(cur)
-        decoy = create_decoy(cur, top_tbl, column_types(cur, top_tbl))
+        drop_decoys(cur, schema)
+        decoy = create_decoy(cur, schema, top_tbl, column_types(cur, top_tbl))
         state["decoy_table"] = decoy["lure"]
         state["decoy_data_table"] = decoy["data"]
         state["decoy_fn"] = decoy["fn"]
@@ -91,12 +95,12 @@ def cmd_init(conn):
 
         # 3. baselines: the decoy's fingerprint (tamper detection) and the scan
         #    counter on its data table (mechanism E), which backs the logging view.
-        state["decoy_fingerprint"] = monitor.integrity(cur, decoy["lure"], decoy["data"], decoy["fn"])[3]
-        state["decoy_read_baseline"] = monitor.read_counter(cur, decoy["data"])
+        state["decoy_fingerprint"] = monitor.integrity(cur, schema, decoy["lure"], decoy["data"], decoy["fn"])[3]
+        state["decoy_read_baseline"] = monitor.read_counter(cur, decoy["data"], schema)
         state["decoy_reads_pending"] = 0
         state["tamper_reported"] = []
-        monitor.record(cur, "INIT", f"falseflure initialized; decoy '{decoy['lure']}' mimics '{top_tbl}'")
-        state["alerts_count"], state["alerts_max_id"] = monitor.alert_stats(cur)
+        monitor.record(cur, schema, "INIT", f"initialized; decoy '{decoy['lure']}' mimics '{top_tbl}'")
+        state["alerts_count"], state["alerts_max_id"] = monitor.alert_stats(cur, schema)
 
         # 4. baseline: query shapes (layer-2 monitor), if pg_stat_statements present.
         #    Must come last: every statement 'check' sends has now run once, so
@@ -120,10 +124,11 @@ def cmd_check(conn, quiet=False):
     if not state:
         print("Not initialized. Run: ff init <conn>")
         return 0
-    if "decoy_fn" not in state:
+    if "decoy_fn" not in state or "schema" not in state:
         print("State was written by an older falseflure. Re-run: ff init <conn>")
         return 0
     fired = 0
+    schema = state["schema"]
     with psycopg.connect(conn, autocommit=True) as c:
         cur = c.cursor()
 
@@ -135,7 +140,7 @@ def cmd_check(conn, quiet=False):
                 detail = "; ".join(problems)
                 alert("DECOY_TAMPERED", detail + ". Re-run 'ff init' after investigating.")
                 if alerts_ok:
-                    monitor.record(cur, "DECOY_TAMPERED", detail)
+                    monitor.record(cur, schema, "DECOY_TAMPERED", detail)
                 fired += 1
             state["tamper_reported"] = problems
         if not alerts_ok:  # nothing below can run without the alert log
@@ -143,17 +148,17 @@ def cmd_check(conn, quiet=False):
             return fired
 
         # per-event capture: reads through the lure, with attribution
-        n_alerts, n_events = _report_decoy_reads(cur)
+        n_alerts, n_events = _report_decoy_reads(cur, schema)
         fired += n_alerts
 
         # mechanism E backstop: counter movement with no logged event.
-        cur_reads = monitor.read_counter(cur, state["decoy_data_table"])
+        cur_reads = monitor.read_counter(cur, state["decoy_data_table"], schema)
         if cur_reads < state["decoy_read_baseline"]:
             # Someone who can reset statistics can erase the backstop's evidence.
             detail = ("the decoy's read counter went backwards (statistics were reset, or the "
                       "server crash-recovered); unlogged reads before that cannot be ruled out")
             alert("DECOY_TAMPERED", detail)
-            monitor.record(cur, "DECOY_TAMPERED", detail)
+            monitor.record(cur, schema, "DECOY_TAMPERED", detail)
             fired += 1
         pending, unattributed = monitor.reconcile_counter(
             state["decoy_read_baseline"], cur_reads, state.get("decoy_reads_pending", 0), n_events
@@ -162,8 +167,8 @@ def cmd_check(conn, quiet=False):
             detail = (f"decoy '{state['decoy_table']}' was read {unattributed} more time(s) with no "
                       "logged attribution (rolled-back or read-only transaction, direct read of "
                       "its data table, or the per-check log cap was reached)")
-            alert("DECOY_READ", detail, source="scan-counter; the server log may hold 'falseflure:' lines")
-            monitor.record(cur, "DECOY_READ", detail, "scan-counter")
+            alert("DECOY_READ", detail, source=f"scan-counter; the server log may hold '{schema} :' lines")
+            monitor.record(cur, schema, "DECOY_READ", detail, "scan-counter")
             fired += 1
         state["decoy_read_baseline"] = cur_reads  # re-baseline so we don't repeat-fire
         state["decoy_reads_pending"] = pending
@@ -173,7 +178,7 @@ def cmd_check(conn, quiet=False):
             for k in state["decoy_keys"]:
                 if monitor.credential_seen(cur, k[:16]):
                     alert("DECOY_CREDENTIAL_USE", f"decoy credential {k[:16]}... appeared in a query")
-                    monitor.record(cur, "DECOY_CREDENTIAL_USE", k[:16])
+                    monitor.record(cur, schema, "DECOY_CREDENTIAL_USE", k[:16])
                     fired += 1
 
         # layer-2: new query shapes vs learned baseline (alert once each)
@@ -184,11 +189,11 @@ def cmd_check(conn, quiet=False):
             if new:
                 for _qid, qtext in monitor.shape_texts(cur, new):
                     alert("NEW_QUERY_SHAPE", f"unseen query shape: {qtext.strip()}")
-                    monitor.record(cur, "NEW_QUERY_SHAPE", qtext.strip())
+                    monitor.record(cur, schema, "NEW_QUERY_SHAPE", qtext.strip())
                     fired += 1
                 state["alerted_shapes"] = list(alerted | {int(q) for q in new})
 
-        state["alerts_count"], state["alerts_max_id"] = monitor.alert_stats(cur)
+        state["alerts_count"], state["alerts_max_id"] = monitor.alert_stats(cur, schema)
 
     save_state(state)
     if fired == 0 and not quiet:
@@ -223,9 +228,11 @@ def cmd_status(conn):
         return
     shown = {k: (v if k != "learned_shapes" else f"<{len(v)} shapes>") for k, v in state.items()}
     print(json.dumps(shown, indent=2))
+    if "schema" not in state:
+        return
     with psycopg.connect(conn, autocommit=True) as c:
         cur = c.cursor()
-        print(f"\nalerts recorded so far: {monitor.alert_stats(cur)[0]}")
+        print(f"\nalerts recorded so far: {monitor.alert_stats(cur, state['schema'])[0]}")
 
 
 def main(argv=None):

@@ -134,32 +134,36 @@ def choose_lure_name(cur, protected_table):
     return f"{protected_table[:54]}_{_rng.randint(2019, 2024)}_{_chars(3, '0123456789')}"
 
 
-def drop_decoys(cur):
+def drop_decoys(cur, schema):
     """Remove every decoy falseflure has installed, whatever it was named.
 
     Dropping a logging function with CASCADE takes its lure view with it, so no
-    record of past lure names is needed. Also removes the fixed-name layout
-    (_decoy_<t>...) of earlier versions.
+    record of past lure names is needed. Clears the install's own schema, the
+    legacy fixed-name schema, and the public `_decoy_<t>...` layout of the first
+    release. Never touches the `alerts` table.
     """
+    schemas = [schema, monitor.LEGACY_SCHEMA]
     cur.execute(
         "SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
-        "WHERE n.nspname = 'falseflure' "
-        "   OR (n.nspname = 'public' AND p.proname LIKE '\\_decoy\\_%%\\_read' ESCAPE '\\')"
+        "WHERE n.nspname = ANY(%s) "
+        "   OR (n.nspname = 'public' AND p.proname LIKE '\\_decoy\\_%%\\_read' ESCAPE '\\')",
+        (schemas,),
     )
     for (signature,) in cur.fetchall():
         cur.execute(sql.SQL("DROP FUNCTION IF EXISTS {} CASCADE").format(sql.SQL(signature)))
     cur.execute(
         "SELECT n.nspname, c.relname, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-        "WHERE (n.nspname = 'falseflure' AND c.relkind = 'r' AND c.relname <> 'alerts') "
-        "   OR (n.nspname = 'public' AND c.relkind IN ('r', 'v') AND c.relname LIKE '\\_decoy\\_%%' ESCAPE '\\')"
+        "WHERE (n.nspname = ANY(%s) AND c.relkind = 'r' AND c.relname <> 'alerts') "
+        "   OR (n.nspname = 'public' AND c.relkind IN ('r', 'v') AND c.relname LIKE '\\_decoy\\_%%' ESCAPE '\\')",
+        (schemas,),
     )
-    for schema, name, kind in cur.fetchall():
+    for sch, name, kind in cur.fetchall():
         what = sql.SQL("VIEW") if kind == "v" else sql.SQL("TABLE")
         cur.execute(sql.SQL("DROP {} IF EXISTS {}.{} CASCADE").format(
-            what, sql.Identifier(schema), sql.Identifier(name)))
+            what, sql.Identifier(sch), sql.Identifier(name)))
 
 
-def create_decoy(cur, protected_table, coltypes, n_rows=12):
+def create_decoy(cur, schema, protected_table, coltypes, n_rows=12):
     """Create the lure/function/data-table trio and seed n_rows fake rows.
 
     Returns {"lure", "data", "fn", "keys", "rows"}.
@@ -172,8 +176,9 @@ def create_decoy(cur, protected_table, coltypes, n_rows=12):
     suffix = secrets.token_hex(4)
     data, func = f"d_{suffix}", f"r_{suffix}"
     v = sql.Identifier("public", lure)
-    d = sql.Identifier(monitor.SCHEMA, data)
-    f = sql.Identifier(monitor.SCHEMA, func)
+    d = sql.Identifier(schema, data)
+    f = sql.Identifier(schema, func)
+    alerts = sql.Identifier(schema, "alerts")
 
     coldefs = sql.SQL(", ").join(
         sql.SQL("{} {}").format(sql.Identifier(col), sql.SQL(decoy_column_type(dt)))  # type is whitelisted
@@ -188,7 +193,7 @@ def create_decoy(cur, protected_table, coltypes, n_rows=12):
     cur.execute(
         "SELECT DISTINCT grantee FROM information_schema.table_privileges "
         "WHERE table_schema = %s AND table_name = %s AND grantee NOT IN (current_user, 'PUBLIC')",
-        (monitor.SCHEMA, data),
+        (schema, data),
     )
     for (grantee,) in cur.fetchall():
         cur.execute(sql.SQL("REVOKE ALL ON {} FROM {}").format(d, sql.Identifier(grantee)))
@@ -210,7 +215,8 @@ def create_decoy(cur, protected_table, coltypes, n_rows=12):
     #  - session_user, not current_user: inside SECURITY DEFINER current_user is the owner.
     #  - RAISE LOG first: the server log is not transactional, so attribution
     #    survives a rolled-back or read-only transaction (where the INSERT cannot).
-    #    LOG-level messages are not sent to the client by default.
+    #    LOG-level messages are not sent to the client by default. The log tag is
+    #    the install's schema name, so no fixed product string lands in the log.
     #  - the INSERT is wrapped so a read-only transaction still gets its rows, with
     #    no error to tip off the reader; the scan counter still catches that read.
     #  - the cap bounds what a read-flood can write between two checks.
@@ -229,10 +235,10 @@ def create_decoy(cur, protected_table, coltypes, n_rows=12):
             BEGIN
               v_src := concat_ws(' ', 'user=' || session_user, 'role=' || v_role,
                                       'addr=' || coalesce(v_addr, 'local-socket'), 'app=' || v_app);
-              RAISE LOG 'falseflure: % (%)', {detail}, v_src;
+              RAISE LOG '% : % (%)', {tag}, {detail}, v_src;
               BEGIN
-                IF NOT EXISTS (SELECT 1 FROM falseflure.alerts WHERE NOT reported OFFSET {cap}) THEN
-                  INSERT INTO falseflure.alerts
+                IF NOT EXISTS (SELECT 1 FROM {alerts} WHERE NOT reported OFFSET {cap}) THEN
+                  INSERT INTO {alerts}
                          (kind, detail, source, db_user, db_role, client_addr, app_name, reported)
                   VALUES ('DECOY_READ', {detail}, v_src, session_user, v_role, v_addr, v_app, false);
                 END IF;
@@ -243,8 +249,8 @@ def create_decoy(cur, protected_table, coltypes, n_rows=12):
             END
             $ff$
             """
-        ).format(f=f, d=d, detail=sql.Literal(f"decoy '{lure}' was read"),
-                 cap=sql.Literal(max(monitor.ALERT_CAP - 1, 0)))
+        ).format(f=f, d=d, alerts=alerts, detail=sql.Literal(f"decoy '{lure}' was read"),
+                 tag=sql.Literal(schema), cap=sql.Literal(max(monitor.ALERT_CAP - 1, 0)))
     )
     cur.execute(sql.SQL("GRANT EXECUTE ON FUNCTION {}() TO PUBLIC").format(f))
     cur.execute(sql.SQL("CREATE VIEW {} AS SELECT * FROM {}()").format(v, f))

@@ -77,7 +77,8 @@ def test_read_flood_is_capped_in_the_log_but_fully_counted(env, monkeypatch):
     cli.cmd_init(env.owner)
     env.fired.clear()
     env.run(env.attacker, *[sql.SQL("SELECT * FROM {} LIMIT 1").format(env.lure)] * 40)
-    assert env.run(env.owner, "SELECT count(*) FROM falseflure.alerts WHERE kind = 'DECOY_READ'")[0][0] == 5
+    assert env.run(env.owner, sql.SQL("SELECT count(*) FROM {} WHERE kind = 'DECOY_READ'")
+                   .format(env.q("alerts")))[0][0] == 5
     env.settle()
     reads = env.of_kind("DECOY_READ")
     assert sum(a["extra"].get("count", 0) for a in reads) == 5
@@ -86,21 +87,22 @@ def test_read_flood_is_capped_in_the_log_but_fully_counted(env, monkeypatch):
 
 # ---- level 1: going around or disabling the trap must be refused ----
 @pytest.mark.parametrize("statement", [
-    "SELECT * FROM falseflure.{data}",                 # read the rows without the logging view
-    "SELECT * FROM falseflure.{fn}()",                 # call the function, skipping the view
-    "SELECT * FROM falseflure.alerts",                 # see whether you were caught
-    "DELETE FROM falseflure.alerts",                   # erase the evidence
-    "TRUNCATE falseflure.alerts",
+    "SELECT * FROM {schema}.{data}",                   # read the rows without the logging view
+    "SELECT * FROM {schema}.{fn}()",                   # call the function, skipping the view
+    "SELECT * FROM {schema}.alerts",                   # see whether you were caught
+    "DELETE FROM {schema}.alerts",                     # erase the evidence
+    "TRUNCATE {schema}.alerts",
     "DROP VIEW {lure}",                                # remove the trap
     "CREATE OR REPLACE VIEW {lure} AS SELECT 1",       # defuse the trap
-    "ALTER FUNCTION falseflure.{fn}() SECURITY INVOKER",
-    "DROP SCHEMA falseflure CASCADE",
+    "ALTER FUNCTION {schema}.{fn}() SECURITY INVOKER",
+    "DROP SCHEMA {schema} CASCADE",
     "SELECT pg_stat_reset()",                          # wipe the scan counters
     "SET log_min_messages = panic",                    # silence the server log
 ])
 def test_low_privilege_role_cannot_bypass_or_disable_the_trap(env, statement):
     st = env.state
-    statement = statement.format(lure=env.lure.as_string(None), data=st["decoy_data_table"], fn=st["decoy_fn"])
+    statement = statement.format(lure=env.lure.as_string(None), schema=st["schema"],
+                                 data=st["decoy_data_table"], fn=st["decoy_fn"])
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         env.run(env.attacker, statement)
     env.settle()
@@ -146,7 +148,7 @@ def test_known_gap_lure_is_identifiable_by_catalog_inspection_which_is_itself_de
         "SELECT table_type FROM information_schema.tables WHERE table_name = {}").format(sql.Literal(name)))
     definition = env.run(env.attacker, sql.SQL(
         "SELECT definition FROM pg_views WHERE viewname = {}").format(sql.Literal(name)))
-    assert kind[0][0] == "VIEW" and "falseflure" in definition[0][0]  # the gap
+    assert kind[0][0] == "VIEW" and env.schema in definition[0][0]  # the gap
     env.settle()
     assert env.of_kind("DECOY_READ") == []
     if env.pgss:
@@ -155,24 +157,25 @@ def test_known_gap_lure_is_identifiable_by_catalog_inspection_which_is_itself_de
 
 # ---- level 2: the schema owner. Cannot be stopped, must be noticed. ----
 def test_owner_reading_the_data_table_directly_fires_the_backstop(env):
-    env.run(env.owner, sql.SQL("SELECT * FROM falseflure.{}").format(sql.Identifier(env.state["decoy_data_table"])))
+    env.run(env.owner, sql.SQL("SELECT * FROM {}").format(env.q(env.state["decoy_data_table"])))
     reads = env.check_until("DECOY_READ")
     assert len(reads) == 1 and "no logged attribution" in reads[0]["detail"]
 
 
 @pytest.mark.parametrize("sabotage, expect", [
     ("DROP VIEW {lure}", "is missing"),
-    ("CREATE OR REPLACE FUNCTION falseflure.{fn}() RETURNS SETOF falseflure.{data} "
-     "LANGUAGE sql AS 'SELECT * FROM falseflure.{data}'", "was altered"),
-    ("ALTER FUNCTION falseflure.{fn}() SECURITY INVOKER", "was altered"),
-    ("DELETE FROM falseflure.alerts", "alert rows were deleted"),
-    ("TRUNCATE falseflure.alerts", "alert rows were deleted"),
-    ("DROP TABLE falseflure.alerts", "alert log falseflure.alerts is missing"),
-    ("DROP SCHEMA falseflure CASCADE", "is missing"),
+    ("CREATE OR REPLACE FUNCTION {schema}.{fn}() RETURNS SETOF {schema}.{data} "
+     "LANGUAGE sql AS 'SELECT * FROM {schema}.{data}'", "was altered"),
+    ("ALTER FUNCTION {schema}.{fn}() SECURITY INVOKER", "was altered"),
+    ("DELETE FROM {schema}.alerts", "alert rows were deleted"),
+    ("TRUNCATE {schema}.alerts", "alert rows were deleted"),
+    ("DROP TABLE {schema}.alerts", "the alert log is missing"),
+    ("DROP SCHEMA {schema} CASCADE", "is missing"),
 ])
 def test_owner_sabotage_raises_one_tamper_alert(env, sabotage, expect):
     st = env.state
-    env.run(env.owner, sabotage.format(lure=env.lure.as_string(None), data=st["decoy_data_table"], fn=st["decoy_fn"]))
+    env.run(env.owner, sabotage.format(lure=env.lure.as_string(None), schema=st["schema"],
+                                       data=st["decoy_data_table"], fn=st["decoy_fn"]))
     env.check()
     (a,) = env.of_kind("DECOY_TAMPERED")
     assert expect in a["detail"]
@@ -187,7 +190,7 @@ def test_known_gap_owner_can_delete_their_own_read_before_the_next_check(env):
     without attribution; the server log line is the only record of who."""
     env.run(env.owner,
             sql.SQL("SELECT * FROM {}").format(env.lure),
-            "DELETE FROM falseflure.alerts WHERE kind = 'DECOY_READ'")
+            sql.SQL("DELETE FROM {} WHERE kind = 'DECOY_READ'").format(env.q("alerts")))
     reads = env.check_until("DECOY_READ")
     assert len(reads) == 1 and "no logged attribution" in reads[0]["detail"]
     assert env.of_kind("DECOY_TAMPERED") == []  # the gap: the deletion itself is not noticed
@@ -196,7 +199,7 @@ def test_known_gap_owner_can_delete_their_own_read_before_the_next_check(env):
 # ---- level 3: superuser ----
 def test_superuser_resetting_statistics_is_reported(env):
     data = env.state["decoy_data_table"]
-    env.run(env.owner, sql.SQL("SELECT * FROM falseflure.{}").format(sql.Identifier(data)))
+    env.run(env.owner, sql.SQL("SELECT * FROM {}").format(env.q(data)))
     assert len(env.check_until("DECOY_READ")) == 1  # counter is now above zero in state
     env.fired.clear()
     env.run(env.owner, "SELECT pg_stat_reset()")
