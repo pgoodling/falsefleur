@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "falseflur"
+name = "falsefleur"
 version = "0.1.0"
 description = "Self-configuring deception for Postgres apps: plants a decoy that mimics your real data, learns normal query shapes, and alerts on intrusion."
 readme = "README.md"
@@ -17,10 +17,10 @@ dependencies = ["psycopg[binary]>=3.1"]
 dev = ["pytest>=7"]
 
 [project.scripts]
-ff = "falseflur.cli:main"
+ff = "falsefleur.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/falseflur"]
+packages = ["src/falsefleur"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

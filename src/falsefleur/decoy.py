@@ -135,7 +135,7 @@ def choose_lure_name(cur, protected_table):
 
 
 def drop_decoys(cur, schema):
-    """Remove every decoy falseflur has installed, whatever it was named.
+    """Remove every decoy falsefleur has installed, whatever it was named.
 
     Dropping a logging function with CASCADE takes its lure view with it, so no
     record of past lure names is needed. Clears the install's own schema, the
@@ -145,7 +145,7 @@ def drop_decoys(cur, schema):
     # LEGACY-COMPAT: monitor.LEGACY_SCHEMA and the `_decoy_%` LIKE patterns below
     # match objects created by earlier installs (the first release's public
     # `_decoy_<t>...` layout and its fixed-name schema). Keep them verbatim -- do
-    # NOT rename to falseflur_* -- or cleanup/upgrade stops finding old installs.
+    # NOT rename to falsefleur_* -- or cleanup/upgrade stops finding old installs.
     schemas = [schema, monitor.LEGACY_SCHEMA]
     cur.execute(
         "SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
