@@ -5,14 +5,14 @@ import os
 def _default_state_file():
     """The state file this install uses.
 
-    Honors FALSEFLUR_STATE, falling back to the pre-rename FALSEFLURE_STATE.
-    With neither set, defaults to .falseflur_state.json, but adopts an existing
+    Honors FALSEFLEUR_STATE, falling back to the pre-rename FALSEFLURE_STATE.
+    With neither set, defaults to .falsefleur_state.json, but adopts an existing
     .falseflure_state.json written by a pre-rename install so setups keep working.
     """
-    env = os.environ.get("FALSEFLUR_STATE") or os.environ.get("FALSEFLURE_STATE")
+    env = os.environ.get("FALSEFLEUR_STATE") or os.environ.get("FALSEFLURE_STATE")
     if env:
         return env
-    new, old = ".falseflur_state.json", ".falseflure_state.json"
+    new, old = ".falsefleur_state.json", ".falseflure_state.json"
     if not os.path.exists(new) and os.path.exists(old):
         return old
     return new
