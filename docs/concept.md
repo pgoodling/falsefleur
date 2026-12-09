@@ -25,8 +25,8 @@ Bugs found & fixed while building (= the real engineering, now understood):
   2. monitor must exclude its OWN queries (pg_stat_statements/pg_stat_user_tables/deceptor_alerts) or it flags itself — fixed.
   3. new shapes must alert ONCE (track alerted set) not every check — fixed.
   4. schema scan must restrict to real BASE TABLES (not views/extension objects) — fixed.
-Open limits (honest to-do): poll-based not continuous; counters coarse (no who/when → pgAudit/logging view for attribution);
-keyword scoring crude; mechanism C needs a key-like column + key surfacing; new-shape "learning mode" needed for deploys.
+Open limits (honest to-do): poll-based not continuous; keyword scoring crude; mechanism C needs a key-like column + key surfacing; new-shape "learning mode" needed for deploys.
+DONE: decoy-read attribution (who/where/when per read) via a logging view, scan counter kept as backstop — see layer1-decoys.md.
 Confirmed blind spot (by design): attacker replaying app's exact shapes w/ valid stolen cred is invisible to shape monitor → decoy catches it.
 
 ## Front-runners
