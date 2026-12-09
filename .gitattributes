@@ -1,0 +1,5 @@
+# Normalize line endings; keep shell scripts LF so they run on Linux/macOS.
+* text=auto eol=lf
+*.py text eol=lf
+*.sh text eol=lf
+*.md text eol=lf
