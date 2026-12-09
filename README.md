@@ -78,7 +78,7 @@ governs how quickly they're surfaced and alerted, not whether they're captured.)
 | `DECOY_READ` | Anyone reading the decoy (deterministic tripwire). One alert per read, carrying the session user, effective role, client address, application name and timestamp. |
 | `DECOY_TAMPERED` | The decoy, its logging function or the alert log being dropped or altered, alert rows being deleted, or statistics being reset. |
 | `DECOY_CREDENTIAL_USE` | A planted decoy key surfacing in a query (best-effort). |
-| `NEW_QUERY_SHAPE` | A query shape the app never issues: SQLi, bulk dumps, schema enumeration, exfil. Each new shape alerts once. |
+| `NEW_QUERY_SHAPE` | A query shape the app never issues: SQLi, bulk dumps, schema enumeration, exfil. Each new shape alerts once. Shapes are **normalized** (variable-length `IN (...)` lists, `ORDER BY` columns and placeholder numbering are folded), so a real ORM's traffic saturates to a tight baseline instead of alerting per IN-list length or sort column. |
 
 ### Attribution on `DECOY_READ`
 
