@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "falseflure"
+version = "0.1.0"
+description = "Self-configuring deception for Postgres apps: plants a decoy that mimics your real data, learns normal query shapes, and alerts on intrusion."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { file = "LICENSE" }
+authors = [{ name = "Paul Goodling" }]
+keywords = ["security", "deception", "honeypot", "postgres", "intrusion-detection", "honeytoken"]
+dependencies = ["psycopg[binary]>=3.1"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+ff = "falseflure.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/falseflure"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

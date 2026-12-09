@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Virtual envs
+.venv/
+venv/
+env/
+
+# falseflure runtime state (contains the decoy layout; do not commit)
+.falseflure_state.json
+.deceptor_state.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
