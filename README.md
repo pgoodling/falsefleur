@@ -28,7 +28,8 @@ This installs the `ff` command.
 
 ```bash
 ff init    postgresql://user:pass@host:5432/db   # self-configure: place a decoy, learn the baseline
-ff check   postgresql://user:pass@host:5432/db   # detect decoy reads, decoy-cred use, new query shapes
+ff watch   postgresql://user:pass@host:5432/db   # monitor continuously (production mode)
+ff check   postgresql://user:pass@host:5432/db   # one point-in-time scan (for cron / testing)
 ff respond postgresql://user:pass@host:5432/db   # what to do about recent alerts (remediation briefing)
 ff demo    postgresql://user:pass@host:5432/db   # simulate an attacker, watch alerts fire
 ff status  postgresql://user:pass@host:5432/db   # show what is installed
@@ -47,6 +48,25 @@ read by role `scout`, for example, it hands you the exact SQL to see that role's
 sessions, terminate them, disable the login and rotate the secret, and review what
 else the role can reach. The same plan (with a `severity`) rides along in the webhook
 JSON, and a one-line headline appears under each live alert.
+
+### Running in production
+
+A single `check` is a point-in-time scan — nobody runs it by hand every few
+seconds, so on its own it detects nothing *between* invocations. **`ff watch` is
+the detector**: it loops `check` (default every 15s, `--interval N` to change),
+surfacing decoy reads and the other signals to your console and webhook with low
+latency. It is resilient — a database restart or network blip is logged and
+retried, not fatal — and stops cleanly on Ctrl-C or `SIGTERM`, so a process
+manager can supervise it:
+
+```bash
+# systemd:  ExecStart=/path/to/ff watch postgresql://.../db --interval 10
+# docker:   CMD ["ff", "watch", "postgresql://.../db"]
+# quick:    nohup ff watch postgresql://.../db >> ff.log 2>&1 &
+```
+
+(Decoy reads are logged the instant they happen by the decoy itself; `watch`
+governs how quickly they're surfaced and alerted, not whether they're captured.)
 
 ## How `init` self-configures
 
@@ -70,7 +90,7 @@ JSON, and a one-line headline appears under each live alert.
 | `DECOY_READ` | Anyone reading the decoy (deterministic tripwire). One alert per read, carrying the session user, effective role, client address, application name and timestamp. |
 | `DECOY_TAMPERED` | The decoy, its logging function or the alert log being dropped or altered, alert rows being deleted, or statistics being reset. |
 | `DECOY_CREDENTIAL_USE` | A planted decoy key surfacing in a query (best-effort). |
-| `NEW_QUERY_SHAPE` | A query shape the app never issues: SQLi, bulk dumps, schema enumeration, exfil. Each new shape alerts once. |
+| `NEW_QUERY_SHAPE` | A query shape the app never issues: SQLi, bulk dumps, schema enumeration, exfil. Each new shape alerts once. Shapes are **normalized** (variable-length `IN (...)` lists, `ORDER BY` columns and placeholder numbering are folded), so a real ORM's traffic saturates to a tight baseline instead of alerting per IN-list length or sort column. |
 
 ### Attribution on `DECOY_READ`
 

@@ -4,15 +4,20 @@ Commands:
   init   <conn>   Read schema, auto-place a decoy + decoy credential, capture
                   the decoy-read baseline and the query-shape baseline.
   check  <conn>   Detect decoy reads, tampering, decoy-credential use, and new
-                  query shapes.
+                  query shapes (one point-in-time scan).
+  watch   <conn>  Run check continuously (production mode): the resilient loop
+                  that actually surfaces intrusions. Stops on Ctrl-C/SIGTERM.
+  respond <conn>  Turn recent alerts into a prioritized remediation briefing.
   demo    <conn>  Simulate an attacker touching the decoy, then run check.
   status  <conn>  Show what is installed.
-  respond <conn>  Turn recent alerts into a prioritized remediation briefing.
 
 <conn> is a Postgres URL, e.g. postgresql://user:pass@host:5432/dbname
 """
 import argparse
 import json
+import signal
+import sys
+import time
 
 import psycopg
 from psycopg import sql
@@ -110,14 +115,16 @@ def cmd_init(conn):
         if state["pgss"]:
             state["learned_shapes"] = monitor.calibrate_shapes(cur)
             state["alerted_shapes"] = []
+            state["shape_scheme"] = monitor.SHAPE_SCHEME
             print(f"-> Learned {len(state['learned_shapes'])} existing query shapes as the baseline.")
-            print("   (run your app's normal traffic, then 'init' again to capture a fuller baseline.)")
+            print("   (IN-list length and ORDER BY column are normalized away, so the baseline")
+            print("    stays tight; run your app's normal traffic, then 'init' again for a fuller one.)")
         else:
             print("-> pg_stat_statements not available; query-shape monitor disabled (decoys still active).")
 
     save_state(state)
     print(f"\nState written to {state_mod.STATE_FILE}. Deception is live. "
-          "Run 'ff check' to detect, 'ff demo' to see it fire.")
+          "Run 'ff watch' to monitor continuously, 'ff demo' to see it fire.")
 
 
 def cmd_check(conn, quiet=False):
@@ -182,17 +189,26 @@ def cmd_check(conn, quiet=False):
                     monitor.record(cur, schema, "DECOY_CREDENTIAL_USE", k[:16])
                     fired += 1
 
-        # layer-2: new query shapes vs learned baseline (alert once each)
+        # layer-2: new normalized query shapes vs learned baseline (alert once each)
         if state.get("pgss"):
-            learned = set(state.get("learned_shapes", []))
-            alerted = set(state.get("alerted_shapes", []))
-            new = set(monitor.learn_shapes(cur)) - learned - alerted
-            if new:
-                for _qid, qtext in monitor.shape_texts(cur, new):
-                    alert("NEW_QUERY_SHAPE", f"unseen query shape: {qtext.strip()}")
-                    monitor.record(cur, schema, "NEW_QUERY_SHAPE", qtext.strip())
+            current = monitor.current_shapes(cur)  # {fingerprint: readable text}
+            if state.get("shape_scheme") != monitor.SHAPE_SCHEME:
+                # State predates this normalization scheme (or a schema bump): the old
+                # fingerprints are not comparable, so re-baseline silently rather than
+                # alert on every shape under the new scheme.
+                state["learned_shapes"] = list(current)
+                state["alerted_shapes"] = []
+                state["shape_scheme"] = monitor.SHAPE_SCHEME
+            else:
+                learned = set(state.get("learned_shapes", []))
+                alerted = set(state.get("alerted_shapes", []))
+                new = set(current) - learned - alerted
+                for fp in new:
+                    alert("NEW_QUERY_SHAPE", f"unseen query shape: {current[fp].strip()}")
+                    monitor.record(cur, schema, "NEW_QUERY_SHAPE", current[fp].strip())
                     fired += 1
-                state["alerted_shapes"] = list(alerted | {int(q) for q in new})
+                if new:
+                    state["alerted_shapes"] = list(alerted | new)
 
         state["alerts_count"], state["alerts_max_id"] = monitor.alert_stats(cur, schema)
 
@@ -200,6 +216,74 @@ def cmd_check(conn, quiet=False):
     if fired == 0 and not quiet:
         print(f"[ok] {now()}  no intrusion signals. Decoys quiet, query shapes match baseline.")
     return fired
+
+
+def cmd_watch(conn, interval=15.0):
+    """Run `check` on a loop until stopped -- this is how the tool runs in production.
+
+    A single `check` is a point-in-time scan; nobody runs it by hand every few
+    seconds, so on its own the tool detects nothing between invocations. This loop
+    is the detector. Decoy reads are logged the instant they happen (by the decoy's
+    own function); `watch` is what surfaces them -- and the counter, credential, and
+    query-shape signals -- to your console and webhook with low latency.
+
+    Resilient by design: each tick opens a fresh connection, and a transient error
+    (database restart, network blip) is logged and retried rather than fatal, so
+    monitoring survives a bounce of the database. Stops cleanly on Ctrl-C or SIGTERM
+    (so `systemctl stop` / `docker stop` shut it down without a traceback).
+    """
+    state = load_state()
+    if not state or "schema" not in state:
+        print("Not initialized. Run: ff init <conn>")
+        return
+    interval = max(1.0, float(interval))
+
+    # A daemon's output usually goes to a logfile or pipe, where stdout is
+    # block-buffered -- alerts would sit unseen in the buffer. Flush per line so
+    # they reach the log (and the operator) the moment they're printed.
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
+
+    stopping = {"flag": False}
+    def _stop(_signum, _frame):
+        stopping["flag"] = True
+    try:  # SIGTERM only exists / is settable on the main thread of some platforms
+        signal.signal(signal.SIGTERM, _stop)
+    except (ValueError, AttributeError, OSError):
+        pass
+
+    print(f"[watch] {now()}  monitoring '{state.get('decoy_table','?')}' every "
+          f"{interval:g}s. Ctrl-C to stop.")
+    checks = total_alerts = 0
+    last_beat = time.monotonic()
+    HEARTBEAT = 300.0  # seconds of quiet before a "still alive" line
+    try:
+        while not stopping["flag"]:
+            start = time.monotonic()
+            try:
+                fired = cmd_check(conn, quiet=True)
+                checks += 1
+                total_alerts += fired
+                if fired:
+                    last_beat = time.monotonic()  # real events are their own heartbeat
+                elif time.monotonic() - last_beat >= HEARTBEAT:
+                    print(f"[watch] {now()}  alive; {checks} checks, {total_alerts} alert(s) so far.")
+                    last_beat = time.monotonic()
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:  # noqa: BLE001 - monitoring must outlive a transient error
+                print(f"[watch] {now()}  check failed ({type(e).__name__}: {e}); retrying in {interval:g}s")
+            # sleep the rest of the interval, waking promptly if asked to stop
+            remaining = max(0.0, interval - (time.monotonic() - start))
+            while remaining > 0 and not stopping["flag"]:
+                step = min(0.5, remaining)
+                time.sleep(step)
+                remaining -= step
+    except KeyboardInterrupt:
+        pass
+    print(f"\n[watch] {now()}  stopped after {checks} checks, {total_alerts} alert(s).")
 
 
 def cmd_demo(conn):
@@ -271,11 +355,17 @@ def main(argv=None):
     for name in ("init", "check", "demo", "status"):
         p = sub.add_parser(name, help=f"{name} the deception")
         p.add_argument("conn", help="Postgres URL, e.g. postgresql://user:pass@host:5432/db")
+    pw = sub.add_parser("watch", help="run check continuously (production mode)")
+    pw.add_argument("conn", help="Postgres URL, e.g. postgresql://user:pass@host:5432/db")
+    pw.add_argument("--interval", type=float, default=15.0,
+                    help="seconds between checks (default 15; minimum 1)")
     pr = sub.add_parser("respond", help="remediation briefing for recent alerts")
     pr.add_argument("conn", help="Postgres URL, e.g. postgresql://user:pass@host:5432/db")
     pr.add_argument("--limit", type=int, default=20, help="how many recent alerts to brief (default 20)")
     args = parser.parse_args(argv)
-    if args.command == "respond":
+    if args.command == "watch":
+        cmd_watch(args.conn, args.interval)
+    elif args.command == "respond":
         cmd_respond(args.conn, args.limit)
     else:
         {"init": cmd_init, "check": cmd_check, "demo": cmd_demo, "status": cmd_status}[args.command](args.conn)

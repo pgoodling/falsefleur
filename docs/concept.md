@@ -41,8 +41,9 @@ Confirmed blind spot (by design): attacker replaying app's exact shapes w/ valid
   - ZERO false positives on 5000 steady-state queries.
   - Attacker detection 7/7 on successful malicious shapes (SQLi tautology, bulk dump, schema enum, catalog snoop, exfil join, fingerprint, boolean-blind probe).
   - Credential-theft attempts (pg_shadow/pg_authid) ERRORED before becoming a shape → errors are a SECOND signal. Real monitor watches new-shapes AND query-errors.
-  - TWO REAL false-positive sources (structural, not collapsed by normalization on PG16): variable-length IN-lists (new shape per distinct length) and app-chosen ORDER BY columns (new shape per column). Bounded but real.
+  - TWO REAL false-positive sources (structural, not collapsed by pg_stat_statements on PG16): variable-length IN-lists (new shape per distinct length) and app-chosen ORDER BY columns (new shape per column). Bounded but real.
   - KEY: the product's value/difficulty is NOT reading pg_stat_statements (easy) — it's the NORMALIZATION LAYER that tames IN-list length + ORDER BY so the baseline stays tight for real ORMs. That's the defensible engineering / moat.
+  - BUILT: monitor.normalize_query folds variable-length `IN (...)` lists, (top-level) ORDER BY column/direction lists, and placeholder numbering (so folding an IN-list doesn't shift a trailing `LIMIT $n`). Shape identity is now a fingerprint of the normalized text, not the raw queryid; SHAPE_SCHEME lets `check` re-baseline across scheme bumps instead of flooding. Covered by test_shape_normalization.py (pure + live). Remaining: GROUP BY and multi-statement edge cases left distinguishing by design.
   - Confirms layered design: an attacker replaying the app's EXACT shapes is invisible here → that's the decoys' job (#2).
 
 ### 2. Decoys for small web apps  [LAYER 1 PROTOTYPE RUN — GO. See layer1-results.md]
