@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "falsefleur"
-version = "0.1.1"
+version = "0.1.2"
 description = "Self-configuring deception for Postgres apps: plants a decoy that mimics your real data, learns normal query shapes, and alerts on intrusion."
 readme = "README.md"
 requires-python = ">=3.9"
