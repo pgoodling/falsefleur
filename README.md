@@ -50,8 +50,21 @@ ff status  postgresql://.../db   # show what is installed
 ```
 
 Alerts print to the console and to falsefleur's own alert-log table. Set
-`FALSEFLEUR_WEBHOOK=<url>` to also POST each alert as JSON (including a `severity`
-and a structured `response` plan).
+`FALSEFLEUR_WEBHOOK=<url>` to also push each alert off-box; the URL is
+auto-detected:
+
+- a **Slack** incoming-webhook URL (`hooks.slack.com/...`) gets a formatted Slack message,
+- a **Discord** webhook URL (`discord.com/api/webhooks/...`) gets a Discord embed,
+- any other URL gets the raw JSON (a `severity` and a structured `response` plan) for a custom receiver.
+
+So notifications are turnkey: paste a Slack or Discord webhook URL and alerts
+reach your phone with no receiver to build. Confirm the wiring before you trust
+it with a real alert:
+
+```bash
+export FALSEFLEUR_WEBHOOK="https://hooks.slack.com/services/..."
+ff test-alert     # sends one synthetic alert through the webhook (no database)
+```
 
 ### Installing from source
 
