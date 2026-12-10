@@ -276,11 +276,23 @@ def shape_fingerprint(text):
     return hashlib.sha1(normalize_query(text).encode("utf-8")).hexdigest()[:16]
 
 
-def current_shapes(cur):
-    """{fingerprint: readable normalized text} for each distinct shape in this db."""
+def current_shapes(cur, exclude=()):
+    """{fingerprint: readable normalized text} for each distinct shape in this db.
+
+    `exclude` is an iterable of substrings -- the install's own schema name and its
+    decoy -- whose queries are either falsefleur's own machinery (the logging
+    function's INSERT, the alert-claim query, reads of the decoy's data table) or the
+    decoy read itself, which DECOY_READ already reports. Those run only once the
+    deception is active, so they were never in the init baseline and would otherwise
+    surface as spurious NEW_QUERY_SHAPE alerts the first time the decoy is touched.
+    Dropping them keeps the shape baseline to genuine application traffic.
+    """
     cur.execute(f"SELECT query FROM pg_stat_statements WHERE queryid IS NOT NULL AND {_THIS_DB}")
+    terms = [t for t in exclude if t]
     shapes = {}
     for (q,) in cur.fetchall():
+        if q and any(t in q for t in terms):
+            continue
         shapes.setdefault(shape_fingerprint(q), normalize_query(q)[:200])
     return shapes
 
@@ -291,12 +303,115 @@ def credential_seen(cur, key_prefix):
     return cur.fetchone() is not None
 
 
-def calibrate_shapes(cur):
+def calibrate_shapes(cur, exclude=()):
     """Run the shape query (so it baselines itself) and return the baseline fingerprints.
 
     A statement only appears in pg_stat_statements after it finishes, so the shape
-    query is run twice to include its own shape in the baseline.
+    query is run twice to include its own shape in the baseline. `exclude` is passed
+    through to current_shapes so the install's own objects stay out of the baseline.
     """
     credential_seen(cur, "calibration")
-    current_shapes(cur)
-    return list(current_shapes(cur))
+    database_error_stats(cur)  # baseline the error-rate query's own shape too
+    current_shapes(cur, exclude)
+    return list(current_shapes(cur, exclude))
+
+
+# ---- error-rate signal (rollback spike; pg_stat_database, works on managed PG) ----
+#
+# An attacker probing or injecting generates a burst of FAILED queries -- syntax
+# errors, references to tables/columns that do not exist (schema enumeration),
+# type errors (fuzzing). A normal app almost never errors; its queries are fixed
+# and tested. So an error-rate spike is an early-warning tripwire for the
+# reconnaissance that precedes exploitation. On managed Postgres you cannot read
+# the server log or see per-query errors via SQL, so the only error signal queryable
+# everywhere is pg_stat_database's counters: every uncaught error rolls back its
+# transaction. This signal is therefore COARSE and UNATTRIBUTED -- it says "errors
+# are spiking in this database", not who -- and is deliberately conservative.
+
+ERROR_SCHEME = 1
+ERROR_BASELINE_DEFAULT = 0.01   # assumed normal rollback ratio before any history
+ERROR_BASELINE_ALPHA = 0.1      # EWMA weight: how fast the baseline adapts to drift
+
+# Per sensitivity: a spike needs the window rollback ratio to exceed both
+# baseline*multiplier AND an absolute floor, with at least min_errors failures over
+# at least min_sample transactions. "normal" is the conservative default.
+ERROR_THRESHOLDS = {
+    "low":    {"multiplier": 8, "floor": 0.15, "min_errors": 25, "min_sample": 50},
+    "normal": {"multiplier": 5, "floor": 0.10, "min_errors": 15, "min_sample": 30},
+    "high":   {"multiplier": 3, "floor": 0.05, "min_errors": 8,  "min_sample": 20},
+}
+
+
+def database_error_stats(cur):
+    """Cumulative {commit, rollback, deadlocks} for the connected database.
+
+    From pg_stat_database, which every role can read on vanilla and managed Postgres
+    alike -- no extension, no log access, no elevated privilege.
+    """
+    cur.execute(
+        "SELECT xact_commit, xact_rollback, deadlocks "
+        "FROM pg_stat_database WHERE datname = current_database()"
+    )
+    row = cur.fetchone()
+    if not row:
+        return {"commit": 0, "rollback": 0, "deadlocks": 0}
+    return {"commit": int(row[0] or 0), "rollback": int(row[1] or 0), "deadlocks": int(row[2] or 0)}
+
+
+def seed_error_baseline(snapshot):
+    """A starting rollback-ratio baseline from the database's lifetime counters.
+
+    pg_stat_database counters are cumulative since the last reset, so at init
+    rollback / (commit + rollback) is the app's long-run rollback ratio -- a good
+    seed. Falls back to a small default when the database has barely any history.
+    """
+    total = snapshot["commit"] + snapshot["rollback"]
+    if total < 100:
+        return ERROR_BASELINE_DEFAULT
+    return round(snapshot["rollback"] / total, 6)
+
+
+def assess_error_rate(prev, cur_stats, baseline, sensitivity="normal"):
+    """Compare the rollback rate over the interval [prev, cur_stats] to the baseline.
+
+    `prev` and `cur_stats` are {commit, rollback, deadlocks} cumulative snapshots.
+    Pure and DB-free, so it is unit-testable without a database. Returns a dict:
+      spike (bool), detail (str), new_baseline (float), window (int),
+      errors (int), ratio (float), reset (bool), enough (bool).
+    The caller advances the stored snapshot to `cur_stats` every check regardless.
+    """
+    t = ERROR_THRESHOLDS.get(sensitivity, ERROR_THRESHOLDS["normal"])
+    d_commit = cur_stats["commit"] - prev["commit"]
+    d_rollback = cur_stats["rollback"] - prev["rollback"]
+    d_deadlock = cur_stats["deadlocks"] - prev["deadlocks"]
+    quiet = {"spike": False, "detail": "", "new_baseline": baseline, "errors": max(d_rollback, 0)}
+
+    # Counters reset (pg_stat_reset / crash recovery): deltas go negative. Re-seed by
+    # advancing the snapshot; never alert on a reset interval.
+    if d_commit < 0 or d_rollback < 0 or d_deadlock < 0:
+        return {**quiet, "reset": True, "enough": False, "window": 0, "ratio": 0.0, "errors": 0}
+
+    window = d_commit + d_rollback
+    if window < t["min_sample"]:
+        # Too little traffic to judge; hold the baseline (snapshot still advances).
+        return {**quiet, "reset": False, "enough": False, "window": window, "ratio": 0.0}
+
+    ratio = d_rollback / window
+    threshold = max(baseline * t["multiplier"], t["floor"])
+    if ratio >= threshold and d_rollback >= t["min_errors"]:
+        detail = (f"database error rate spiked: {d_rollback} failed/rolled-back "
+                  f"transaction(s) in {window} ({round(ratio * 100, 1)}% vs "
+                  f"~{round(baseline * 100, 2)}% baseline)")
+        if d_deadlock > 0:
+            detail += f", including {d_deadlock} deadlock(s)"
+        detail += (" -- consistent with probing or injection. The errors are not "
+                   "individually attributed; correlate with decoy and query-shape alerts.")
+        # Do NOT learn an attack into the baseline.
+        return {"spike": True, "detail": detail, "new_baseline": baseline, "reset": False,
+                "enough": True, "window": window, "ratio": ratio, "errors": d_rollback}
+
+    # Quiet, well-sampled interval: adapt the baseline slowly toward observed normal,
+    # so legitimate drift in the rollback rate never accrues false positives.
+    new_baseline = round(baseline + ERROR_BASELINE_ALPHA * (ratio - baseline), 6)
+    return {"spike": False, "detail": "", "new_baseline": new_baseline, "reset": False,
+            "enough": True, "window": window, "ratio": ratio, "errors": d_rollback}

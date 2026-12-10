@@ -143,11 +143,41 @@ def _tampered(info):
     }
 
 
+def _error_spike(info):
+    return {
+        "severity": "medium",
+        "meaning": ("The database's rate of failed/rolled-back transactions spiked. Normal apps "
+                    "rarely error, so a burst usually means probing -- SQL injection attempts, schema "
+                    "enumeration, or fuzzing. This signal is coarse and NOT attributed to a user, so "
+                    "treat it as an early warning to investigate, not proof on its own. Note: a bad "
+                    "deploy or a migration can also spike errors."),
+        "steps": [
+            {"do": ("See what is running now and from where; probing often shows as many short, "
+                    "failing or unusual statements from one source."),
+             "run": ("SELECT pid, usename, client_addr, application_name, state, query_start,\n"
+                     "       left(query, 160) AS query\n"
+                     "  FROM pg_stat_activity WHERE datname = current_database()\n"
+                     "    AND pid <> pg_backend_pid() ORDER BY query_start;")},
+            {"do": ("Correlate: run 'ff respond' and look for a DECOY_READ or NEW_QUERY_SHAPE in the "
+                    "same window. Those ARE attributed and tell you who -- the error spike is the "
+                    "early warning, the decoy and shape alerts are the confirmation."),
+             "run": None},
+            {"do": ("Check your application and any WAF/proxy logs for 500s or injection patterns "
+                    "around this time; the failing queries are visible there with their source."),
+             "run": None},
+            {"do": ("If it was a benign cause (a deploy, a migration, a batch job), re-baseline so it "
+                    "does not keep flagging."),
+             "run": "ff init postgresql://.../db   # re-captures the error-rate baseline"},
+        ],
+    }
+
+
 _ADVISORS = {
     "DECOY_READ": _decoy_read,
     "DECOY_CREDENTIAL_USE": _credential_use,
     "NEW_QUERY_SHAPE": _new_shape,
     "DECOY_TAMPERED": _tampered,
+    "ERROR_SPIKE": _error_spike,
 }
 
 
@@ -170,7 +200,7 @@ def headline(plan):
         return f"[{plan['severity']}] {plan['meaning']}"
     first = plan["steps"][0]["do"].splitlines()[0]
     if len(first) > 100:
-        first = first[:99] + "…"
+        first = first[:97] + "..."
     return f"[{plan['severity']}] {first}  (run 'ff respond' for the full plan)"
 
 

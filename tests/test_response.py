@@ -112,6 +112,25 @@ def test_alert_prints_headline(monkeypatch, capsys):
     assert "DECOY_READ" in out and "[high]" in out and "ff respond" in out
 
 
+def test_alert_console_output_is_pure_ascii(monkeypatch, capsys):
+    # A legacy console (Windows cp1252) raises UnicodeEncodeError on non-ASCII, which
+    # would crash `check`/`watch` the instant an alert fires. Regression: the live
+    # alert line once printed a literal arrow. Keep the structural output ASCII.
+    monkeypatch.delenv("FALSEFLEUR_WEBHOOK", raising=False)
+    alerts.alert("DECOY_READ", "a decoy was read", extra={"db_user": "scout"})
+    out = capsys.readouterr().out
+    out.encode("ascii")  # must not raise
+    assert "-> " in out  # the headline prefix is ASCII, not a unicode arrow
+
+
+def test_headline_truncation_stays_ascii():
+    # The long-line truncation once used a unicode ellipsis; it must be ASCII too.
+    plan = {"severity": "high", "meaning": "m", "steps": [{"do": "z" * 200, "run": None}]}
+    h = response.headline(plan)
+    h.encode("ascii")  # must not raise
+    assert h.endswith("...  (run 'ff respond' for the full plan)")
+
+
 # ---- DB-backed: ff respond over the live alert log ----
 
 def test_respond_is_quiet_when_nothing_fired(env, capsys):
