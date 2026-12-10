@@ -39,6 +39,8 @@ def _decoy_read(info):
     user = info.get("db_user")
     role = info.get("db_role") or user
     addr = info.get("client_addr")
+    is_super = bool(info.get("db_user_is_superuser"))
+    is_self = bool(info.get("db_user_is_self"))
     steps = []
     if user:
         where = f"usename = {_lit(user)}"
@@ -55,12 +57,34 @@ def _decoy_read(info):
             "run": ("SELECT pg_terminate_backend(pid) FROM pg_stat_activity\n"
                     f"  WHERE {where} AND pid <> pg_backend_pid();"),
         })
-        steps.append({
-            "do": (f"Stop the credential being used: disable the login, then rotate the secret your "
-                   f"app maps to role '{user}' -- change it HERE and in your app's secret store."),
-            "run": (f"ALTER ROLE {_ident(user)} NOLOGIN;\n"
-                    f"-- after rotating the secret:  ALTER ROLE {_ident(user)} LOGIN PASSWORD '<new-strong-secret>';"),
-        })
+        if is_super or is_self:
+            # Disabling this role could lock the operator out of the database or
+            # blind the monitor -- or it is a legitimate admin who read the decoy
+            # by accident. Warn and prefer rotation over NOLOGIN; never recommend
+            # blindly cutting off a superuser or falsefleur's own role.
+            what = []
+            if is_super:
+                what.append("a SUPERUSER")
+            if is_self:
+                what.append("the role falsefleur itself connects as")
+            lockout = "the database" + (" and blind this monitor" if is_self else "")
+            steps.append({
+                "do": (f"CAUTION: '{user}' is {' and '.join(what)}. Disabling it can lock you out of "
+                       f"{lockout}, and a legitimate admin may simply have read the decoy by accident. "
+                       "Do NOT run NOLOGIN until you have confirmed this is not your own admin or "
+                       "application identity. If it is genuinely compromised, keep a second superuser "
+                       "session open, then rotate its password rather than locking the role out."),
+                "run": (f"SELECT rolname, rolsuper, rolcanlogin FROM pg_roles WHERE rolname = {_lit(user)};\n"
+                        "-- only if confirmed malicious, with another admin session already open:\n"
+                        f"ALTER ROLE {_ident(user)} PASSWORD '<new-strong-secret>';  -- rotate, do not lock out"),
+            })
+        else:
+            steps.append({
+                "do": (f"Stop the credential being used: disable the login, then rotate the secret your "
+                       f"app maps to role '{user}' -- change it HERE and in your app's secret store."),
+                "run": (f"ALTER ROLE {_ident(user)} NOLOGIN;\n"
+                        f"-- after rotating the secret:  ALTER ROLE {_ident(user)} LOGIN PASSWORD '<new-strong-secret>';"),
+            })
         steps.append({
             "do": f"Review what '{role}' can reach, in case more than the decoy was touched.",
             "run": ("SELECT table_schema, table_name, privilege_type\n"

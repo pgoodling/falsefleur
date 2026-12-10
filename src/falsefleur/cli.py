@@ -30,6 +30,56 @@ from .state import load_state, save_state
 from . import state as state_mod
 
 
+class ConnectError(Exception):
+    """A connection to Postgres could not be opened; carries a human message."""
+
+
+def connect(conn):
+    """Open the autocommit connection every command uses, with a friendly failure.
+
+    A mistyped host/port/user/password or an unreachable server is the most common
+    first-run mistake. Raise ConnectError with a clean, one-line reason instead of
+    letting psycopg's multi-line OperationalError traceback reach the user. The
+    target is shown sanitized (host/db only -- never the password).
+    """
+    try:
+        return psycopg.connect(conn, autocommit=True)
+    except psycopg.OperationalError as e:
+        target = conn.rsplit("@", 1)[-1] if "@" in conn else conn
+        reason = " ".join(str(e).split()) or e.__class__.__name__
+        if len(reason) > 300:
+            reason = reason[:297] + "..."
+        raise ConnectError(
+            f"Could not connect to Postgres at {target}.\n"
+            f"  {reason}\n"
+            "Check the host, port, user, password and database in your connection "
+            "string, and that the server is running and reachable."
+        ) from e
+
+
+def _role_flags(cur, user):
+    """Whether `user` is a superuser and/or the role falsefleur itself connects as.
+
+    Keeps the response coach from blandly recommending 'ALTER ROLE ... NOLOGIN' for
+    a role that, disabled, would lock the operator out of the database or blind the
+    monitor. Best-effort: on any lookup failure (or unknown role), both default to
+    False, which yields the ordinary advice.
+    """
+    flags = {"db_user_is_superuser": False, "db_user_is_self": False}
+    if not user:
+        return flags
+    try:
+        row = cur.execute(
+            "SELECT rolsuper, rolname = current_user FROM pg_roles WHERE rolname = %s",
+            (user,)).fetchone()
+        if row:
+            flags["db_user_is_superuser"] = bool(row[0])
+            flags["db_user_is_self"] = bool(row[1])
+    except Exception:  # noqa: BLE001 - advisory enrichment must never break detection
+        pass
+    return flags
+
+
 def _report_decoy_reads(cur, schema):
     """Surface per-event decoy reads logged by the decoy's logging function.
 
@@ -58,6 +108,9 @@ def _report_decoy_reads(cur, schema):
                 "client_addr": events[0]["client_addr"],
                 "app_name": events[0]["app_name"],
                 "alert_ids": [e["id"] for e in events],
+                # so the remediation plan won't blindly tell you to disable a
+                # superuser or the monitor's own role (see response._decoy_read)
+                **_role_flags(cur, events[0]["db_user"]),
             },
         )
     return len(groups), len(claimed)
@@ -65,7 +118,7 @@ def _report_decoy_reads(cur, schema):
 
 def cmd_init(conn, sensitivity="normal"):
     state = {"created_at": now(), "conn_sanitized": conn.split("@")[-1]}
-    with psycopg.connect(conn, autocommit=True) as c:
+    with connect(conn) as c:
         cur = c.cursor()
         # One random, non-product schema name per install, reused on re-init and
         # kept in state; nothing on disk identifies the tool by name.
@@ -149,7 +202,7 @@ def cmd_check(conn, quiet=False):
         return 0
     fired = 0
     schema = state["schema"]
-    with psycopg.connect(conn, autocommit=True) as c:
+    with connect(conn) as c:
         cur = c.cursor()
 
         # tampering: decoy objects or alert rows removed/altered since the last check.
@@ -330,7 +383,7 @@ def cmd_demo(conn):
         return
     decoy = state["decoy_table"]
     print("Simulating an attacker who found the database and is looking around...\n")
-    with psycopg.connect(conn, autocommit=True) as c:
+    with connect(conn) as c:
         cur = c.cursor()
         print(f'  attacker> SELECT * FROM "{decoy}";   -- browsing what looks like the crown jewels')
         cur.execute(sql.SQL("SELECT * FROM {}").format(sql.Identifier("public", decoy)))
@@ -371,7 +424,7 @@ def cmd_status(conn):
     print(json.dumps(shown, indent=2))
     if "schema" not in state:
         return
-    with psycopg.connect(conn, autocommit=True) as c:
+    with connect(conn) as c:
         cur = c.cursor()
         print(f"\nalerts recorded so far: {monitor.alert_stats(cur, state['schema'])[0]}")
 
@@ -386,8 +439,14 @@ def cmd_respond(conn, limit=20):
     if not state or "schema" not in state:
         print("Not initialized. Run: ff init <conn>")
         return
-    with psycopg.connect(conn, autocommit=True) as c:
-        rows = monitor.recent_alerts(c.cursor(), state["schema"], limit)
+    with connect(conn) as c:
+        cur = c.cursor()
+        rows = monitor.recent_alerts(cur, state["schema"], limit)
+        # Enrich decoy-read rows with live role facts so the plan is accurate even
+        # when replayed from the log (the flags are not stored as alert columns).
+        for r in rows:
+            if r["kind"] == "DECOY_READ":
+                r.update(_role_flags(cur, r.get("db_user")))
     if not rows:
         print("No alerts recorded. Nothing to respond to -- the deception is quiet.")
         return
@@ -432,15 +491,20 @@ def main(argv=None):
     pr.add_argument("conn", help="Postgres URL, e.g. postgresql://user:pass@host:5432/db")
     pr.add_argument("--limit", type=int, default=20, help="how many recent alerts to brief (default 20)")
     args = parser.parse_args(argv)
-    if args.command == "watch":
-        cmd_watch(args.conn, args.interval)
-    elif args.command == "respond":
-        cmd_respond(args.conn, args.limit)
-    elif args.command == "init":
-        cmd_init(args.conn, sensitivity=args.sensitivity)
-    else:
-        {"check": cmd_check, "demo": cmd_demo, "status": cmd_status}[args.command](args.conn)
+    try:
+        if args.command == "watch":
+            cmd_watch(args.conn, args.interval)
+        elif args.command == "respond":
+            cmd_respond(args.conn, args.limit)
+        elif args.command == "init":
+            cmd_init(args.conn, sensitivity=args.sensitivity)
+        else:
+            {"check": cmd_check, "demo": cmd_demo, "status": cmd_status}[args.command](args.conn)
+    except ConnectError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

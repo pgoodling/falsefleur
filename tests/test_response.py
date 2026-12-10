@@ -55,6 +55,39 @@ def test_decoy_read_without_attribution():
     assert "pg_stat_activity" in plan["steps"][0]["run"]
 
 
+# ---- DECOY_READ: never blindly disable a superuser or falsefleur's own role ----
+
+def test_decoy_read_superuser_warns_instead_of_blind_nologin():
+    plan = response.advice("DECOY_READ", {"db_user": "postgres", "db_user_is_superuser": True})
+    runs, dos = _runs(plan), " ".join(s["do"] for s in plan["steps"])
+    assert "NOLOGIN" not in runs                     # must not tell you to lock out a superuser
+    assert "SUPERUSER" in dos and "CAUTION" in dos
+    assert 'ALTER ROLE "postgres" PASSWORD' in runs  # rotate instead of lock out
+    assert "do not lock out" in runs
+
+
+def test_decoy_read_self_role_warns_about_blinding_monitor():
+    plan = response.advice("DECOY_READ", {"db_user": "ff_role", "db_user_is_self": True})
+    runs, dos = _runs(plan), " ".join(s["do"] for s in plan["steps"])
+    assert "NOLOGIN" not in runs
+    assert "blind this monitor" in dos
+    assert "falsefleur itself connects as" in dos
+
+
+def test_decoy_read_superuser_and_self_names_both():
+    plan = response.advice("DECOY_READ",
+                           {"db_user": "postgres", "db_user_is_superuser": True, "db_user_is_self": True})
+    dos = " ".join(s["do"] for s in plan["steps"])
+    assert "SUPERUSER" in dos and "falsefleur itself connects as" in dos
+
+
+def test_decoy_read_ordinary_role_keeps_nologin():
+    # Regression: a normal app role is still told to disable + rotate.
+    plan = response.advice("DECOY_READ",
+                           {"db_user": "app", "db_user_is_superuser": False, "db_user_is_self": False})
+    assert 'ALTER ROLE "app" NOLOGIN' in _runs(plan)
+
+
 # ---- other kinds ----
 
 def test_credential_use_advice():
@@ -147,3 +180,28 @@ def test_respond_briefs_a_real_decoy_read(env, capsys):
     assert "DECOY_READ" in out
     assert "pg_terminate_backend" in out
     assert env.attacker_role in out          # the plan names the role to lock/rotate
+
+
+def test_respond_tells_you_to_disable_an_ordinary_attacker_role(env, capsys):
+    # The attacker is a plain LOGIN role (not a superuser, not ff's own role):
+    # the ordinary "disable the login" remediation still applies.
+    env.run(env.attacker, sql.SQL("SELECT * FROM {}").format(env.lure))
+    env.check_until("DECOY_READ")
+    cli.cmd_respond(env.owner)
+    out = capsys.readouterr().out
+    assert f'ALTER ROLE "{env.attacker_role}" NOLOGIN' in out
+
+
+def test_respond_wont_tell_you_to_lock_out_a_superuser(env, capsys):
+    # Here the owner is both a superuser and the role ff connects as. A decoy read
+    # attributed to it must warn, not blindly recommend NOLOGIN (which could lock
+    # the operator out of the database / blind the monitor).
+    env.run(env.owner, sql.SQL("SELECT * FROM {}").format(env.lure))
+    env.check_until("DECOY_READ")
+    cli.cmd_respond(env.owner)
+    out = capsys.readouterr().out
+    assert "CAUTION" in out and "SUPERUSER" in out
+    # the runnable disable command is gone; "NOLOGIN" survives only in the warning
+    # prose ("Do NOT run NOLOGIN until ...")
+    assert "ALTER ROLE" in out and "NOLOGIN;" not in out
+    assert "rotate" in out.lower()
