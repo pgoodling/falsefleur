@@ -107,7 +107,6 @@ def test_severity_order_ranks_critical_first():
 
 def test_alert_prints_headline(monkeypatch, capsys):
     monkeypatch.delenv("FALSEFLEUR_WEBHOOK", raising=False)
-    monkeypatch.delenv("FALSEFLURE_WEBHOOK", raising=False)
     alerts.alert("DECOY_READ", "a decoy was read", extra={"db_user": "scout"})
     out = capsys.readouterr().out
     assert "DECOY_READ" in out and "[high]" in out and "ff respond" in out

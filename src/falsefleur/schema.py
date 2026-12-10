@@ -31,11 +31,6 @@ def score_tables(cur):
           AND t.table_type = 'BASE TABLE'
           AND c.table_name NOT LIKE '\\_decoy\\_%' ESCAPE '\\'
           AND c.table_name NOT LIKE 'pg\\_%' ESCAPE '\\'
-          -- LEGACY-COMPAT: these are our own alert/state tables from earlier
-          -- installs (pre-rename 'falseflure_alerts', the older 'deceptor_alerts',
-          -- and 'learned_shapes'). Keep them verbatim -- do NOT rename to
-          -- falsefleur_* -- so we never pick a leftover of our own to protect.
-          AND c.table_name NOT IN ('falseflure_alerts', 'deceptor_alerts', 'learned_shapes')
         GROUP BY c.table_name
         """
     )

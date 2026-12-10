@@ -1,5 +1,4 @@
-"""Alert delivery: console always; optional JSON webhook via FALSEFLEUR_WEBHOOK
-(the legacy FALSEFLURE_WEBHOOK is still honored as a fallback)."""
+"""Alert delivery: console always; optional JSON webhook via FALSEFLEUR_WEBHOOK."""
 import datetime
 import json
 import os
@@ -24,9 +23,7 @@ def alert(kind, detail, source="", extra=None):
     plan = response.advice(kind, extra)
     if plan["steps"]:
         print("        → " + response.headline(plan))
-    # Prefer the current env var; fall back to the pre-rename name so existing
-    # setups keep working.
-    hook = os.environ.get("FALSEFLEUR_WEBHOOK") or os.environ.get("FALSEFLURE_WEBHOOK")
+    hook = os.environ.get("FALSEFLEUR_WEBHOOK")
     if hook:
         try:
             payload = {"kind": kind, "detail": detail, "source": source, "at": now(),

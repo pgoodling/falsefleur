@@ -14,8 +14,7 @@ API token and it publishes publicly. Claude does not upload or handle your token
   enable 2FA, then make an API token at <https://pypi.org/manage/account/token/>.
   Scope it to this project after the first upload; the first time it must be an
   account-wide token.
-- The GitHub repo and project URLs use `pgoodling/falsefleur` (renamed from the old
-  `falseflure` slug; GitHub keeps a redirect from the old name).
+- The GitHub repo and project URLs use `pgoodling/falsefleur`.
 
 ## Build
 

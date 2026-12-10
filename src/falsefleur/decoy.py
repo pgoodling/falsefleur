@@ -138,15 +138,12 @@ def drop_decoys(cur, schema):
     """Remove every decoy falsefleur has installed, whatever it was named.
 
     Dropping a logging function with CASCADE takes its lure view with it, so no
-    record of past lure names is needed. Clears the install's own schema, the
-    legacy fixed-name schema, and the public `_decoy_<t>...` layout of the first
-    release. Never touches the `alerts` table.
+    record of past lure names is needed. Clears the install's own schema and the
+    public `_decoy_<t>...` decoy layout. Never touches the `alerts` table.
     """
-    # LEGACY-COMPAT: monitor.LEGACY_SCHEMA and the `_decoy_%` LIKE patterns below
-    # match objects created by earlier installs (the first release's public
-    # `_decoy_<t>...` layout and its fixed-name schema). Keep them verbatim -- do
-    # NOT rename to falsefleur_* -- or cleanup/upgrade stops finding old installs.
-    schemas = [schema, monitor.LEGACY_SCHEMA]
+    # The `_decoy_%` LIKE patterns below also catch decoys placed directly in the
+    # public schema, not just those in the install's own randomized schema.
+    schemas = [schema]
     cur.execute(
         "SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
         "WHERE n.nspname = ANY(%s) "

@@ -20,8 +20,7 @@ from psycopg.conninfo import make_conninfo
 
 from falsefleur import cli, state as state_mod
 
-# Accept the current env var; keep the pre-rename FALSEFLURE_TEST_DSN working too.
-DSN = os.environ.get("FALSEFLEUR_TEST_DSN") or os.environ.get("FALSEFLURE_TEST_DSN")
+DSN = os.environ.get("FALSEFLEUR_TEST_DSN")
 
 
 class Env:
@@ -89,7 +88,6 @@ def env(tmp_path, monkeypatch):
     dbname, attacker, password = f"ff_test_{suffix}", f"ff_attacker_{suffix}", secrets.token_hex(8)
     monkeypatch.setattr(state_mod, "STATE_FILE", str(tmp_path / "state.json"))
     monkeypatch.delenv("FALSEFLEUR_WEBHOOK", raising=False)
-    monkeypatch.delenv("FALSEFLURE_WEBHOOK", raising=False)
 
     fired = []
     monkeypatch.setattr(

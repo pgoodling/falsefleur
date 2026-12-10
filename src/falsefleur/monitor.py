@@ -24,12 +24,6 @@ import secrets
 
 from psycopg import sql
 
-# Fixed name used before schema randomization; still recognized and adopted.
-# LEGACY-COMPAT: this literal matches a schema created by earlier installs (back
-# when the product was named "falseflure"). It MUST stay "falseflure" verbatim so
-# the adopt/upgrade path keeps finding those installs -- do NOT rename it.
-LEGACY_SCHEMA = "falseflure"
-
 # Unreported per-event rows the logging function will hold before it stops
 # inserting. Bounds what a read-flood can write between two checks; reads past
 # the cap are still counted by the scan counter.
@@ -58,7 +52,7 @@ def _schema_exists(cur, name):
 def find_managed_schema(cur):
     """An already-installed falsefleur schema, found by structure rather than by a
     fixed name: a schema holding an `alerts` table with our `reported` column.
-    Falls back to the legacy fixed name. Returns None if nothing is installed."""
+    Returns None if nothing is installed."""
     cur.execute(
         """
         SELECT n.nspname
@@ -66,15 +60,11 @@ def find_managed_schema(cur):
         JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = 'alerts' AND c.relkind = 'r'
         JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'reported' AND NOT a.attisdropped
         WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-        ORDER BY (n.nspname = %s) DESC
         LIMIT 1
         """,
-        (LEGACY_SCHEMA,),
     )
     row = cur.fetchone()
-    if row:
-        return row[0]
-    return LEGACY_SCHEMA if _schema_exists(cur, LEGACY_SCHEMA) else None
+    return row[0] if row else None
 
 
 # ---- schema-qualified identifiers ----
@@ -90,14 +80,6 @@ def ensure_install(cur, schema):
     ident = sql.Identifier(schema)
     cur.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(ident))
     cur.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM PUBLIC").format(ident))
-    # Adopt the first release's log, which lived at public.falseflure_alerts.
-    # LEGACY-COMPAT: "falseflure_alerts" is the object name earlier installs
-    # created; keep it verbatim (do NOT rename to falsefleur_*) or the migration
-    # stops finding and adopting those tables.
-    cur.execute("SELECT to_regclass('public.falseflure_alerts') IS NOT NULL")
-    if cur.fetchone()[0] and not _alerts_exists(cur, schema):
-        cur.execute(sql.SQL("ALTER TABLE public.falseflure_alerts SET SCHEMA {}").format(ident))
-        cur.execute(sql.SQL("ALTER TABLE {}.falseflure_alerts RENAME TO alerts").format(ident))
     alerts = alerts_ident(schema)
     cur.execute(sql.SQL(
         "CREATE TABLE IF NOT EXISTS {} ("
@@ -113,11 +95,6 @@ def ensure_install(cur, schema):
     cur.execute(sql.SQL(
         "CREATE INDEX IF NOT EXISTS alerts_unreported ON {} (id) WHERE NOT reported").format(alerts))
     cur.execute(sql.SQL("REVOKE ALL ON {} FROM PUBLIC").format(alerts))
-
-
-def _alerts_exists(cur, schema):
-    cur.execute("SELECT to_regclass(format('%%I.%%I', %s::text, 'alerts')) IS NOT NULL", (schema,))
-    return cur.fetchone()[0]
 
 
 # ---- alert log ----

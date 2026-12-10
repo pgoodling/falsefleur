@@ -18,6 +18,4 @@ venv/
 
 # falsefleur runtime state (never commit live schema/lure names)
 .falsefleur_state.json
-.falseflure_state.json
-.deceptor_state.json
 *_state.json
