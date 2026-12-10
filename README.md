@@ -69,6 +69,7 @@ pip install -e .
 | `DECOY_TAMPERED` | The decoy, its logging function or the alert log being dropped or altered, alert rows being deleted, or statistics being reset. |
 | `DECOY_CREDENTIAL_USE` | A planted decoy key surfacing in a query (best-effort). |
 | `NEW_QUERY_SHAPE` | A query shape the app never issues: SQLi, bulk dumps, schema enumeration, exfil. Each new shape alerts once. Shapes are **normalized** (variable-length `IN (...)` lists, `ORDER BY` columns and placeholder numbering are folded), so a real ORM's traffic saturates to a tight baseline instead of alerting per IN-list length or sort column. |
+| `ERROR_SPIKE` | A burst of failed/rolled-back transactions (`pg_stat_database`) well above the learned baseline — the early warning for probing, since a normal app rarely errors but SQLi, fuzzing and schema enumeration fail constantly. Coarse and **unattributed** by design (it works on managed Postgres with no log access), so it points you at the decoy/shape alerts rather than standing alone. Conservative by default; tune with `ff init --sensitivity low\|normal\|high`. |
 
 ### Attribution on `DECOY_READ`
 

@@ -22,7 +22,7 @@ def alert(kind, detail, source="", extra=None):
     print("\033[91m" + line + "\033[0m")
     plan = response.advice(kind, extra)
     if plan["steps"]:
-        print("        → " + response.headline(plan))
+        print("        -> " + response.headline(plan))
     hook = os.environ.get("FALSEFLEUR_WEBHOOK")
     if hook:
         try:
