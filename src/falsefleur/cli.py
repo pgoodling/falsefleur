@@ -10,11 +10,13 @@ Commands:
   respond <conn>  Turn recent alerts into a prioritized remediation briefing.
   demo    <conn>  Simulate an attacker touching the decoy, then run check.
   status  <conn>  Show what is installed.
+  test-alert      Send a test alert to FALSEFLEUR_WEBHOOK (check Slack/Discord wiring).
 
 <conn> is a Postgres URL, e.g. postgresql://user:pass@host:5432/dbname
 """
 import argparse
 import json
+import os
 import signal
 import sys
 import time
@@ -23,7 +25,7 @@ import psycopg
 from psycopg import sql
 
 from . import __version__, monitor, response
-from .alerts import alert, now
+from .alerts import alert, now, webhook_kind
 from .decoy import create_decoy, drop_decoys
 from .schema import column_types, score_tables
 from .state import load_state, save_state
@@ -463,6 +465,27 @@ def cmd_respond(conn, limit=20):
         print()
 
 
+def cmd_test_alert():
+    """Send one synthetic alert through FALSEFLEUR_WEBHOOK to confirm it is wired.
+
+    No database involved -- this is the onboarding check: paste your Slack/Discord
+    (or custom) webhook URL into FALSEFLEUR_WEBHOOK and run this to see an alert
+    actually arrive, before trusting it to carry a real one.
+    """
+    hook = os.environ.get("FALSEFLEUR_WEBHOOK")
+    if not hook:
+        print("No webhook configured. Set FALSEFLEUR_WEBHOOK to your Slack, Discord, or "
+              "custom webhook URL, then re-run 'ff test-alert'.")
+        print("  Slack:   https://api.slack.com/messaging/webhooks")
+        print("  Discord: Server Settings -> Integrations -> Webhooks -> New Webhook")
+        return 1
+    print(f"Sending a test alert to the configured webhook (detected: {webhook_kind(hook)})...")
+    alert("TEST", "falsefleur test alert -- if you can see this, your notifications are wired "
+                  "correctly. A real alert looks like this, with attribution and a response plan.",
+          source="ff test-alert")
+    return 0
+
+
 def main(argv=None):
     # Never let a console's encoding crash the monitor: an alert can carry an
     # attacker-controlled role name or query fragment with characters a legacy
@@ -490,7 +513,10 @@ def main(argv=None):
     pr = sub.add_parser("respond", help="remediation briefing for recent alerts")
     pr.add_argument("conn", help="Postgres URL, e.g. postgresql://user:pass@host:5432/db")
     pr.add_argument("--limit", type=int, default=20, help="how many recent alerts to brief (default 20)")
+    sub.add_parser("test-alert", help="send a test alert to FALSEFLEUR_WEBHOOK (no database)")
     args = parser.parse_args(argv)
+    if args.command == "test-alert":
+        return cmd_test_alert()
     try:
         if args.command == "watch":
             cmd_watch(args.conn, args.interval)
