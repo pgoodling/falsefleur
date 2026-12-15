@@ -53,9 +53,6 @@ def test_credential_use_is_briefed_by_respond(pgss_env, capsys):
     assert "DECOY_CREDENTIAL_USE" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "BUG: cmd_check has no dedupe for DECOY_CREDENTIAL_USE. The pg_stat_statements row "
-    "persists, so the same alert re-fires on every check (every 15s under `ff watch`)."))
 def test_credential_use_alerts_once_not_on_every_check(pgss_env):
     env = pgss_env
     _use_key_in_session(env, env.state["decoy_keys"][0])
@@ -75,3 +72,57 @@ def test_stolen_key_used_in_an_ordinary_select_is_detected(pgss_env):
     env.run(env.attacker, f"SELECT * FROM users WHERE api_key = '{key}'")
     env.check()
     assert env.of_kind("DECOY_CREDENTIAL_USE")
+
+
+def test_credential_use_rearms_after_pgss_reset(pgss_env):
+    env = pgss_env
+    key = env.state["decoy_keys"][0]
+    _use_key_in_session(env, key)
+    env.check()
+    assert len(env.of_kind("DECOY_CREDENTIAL_USE")) == 1
+    env.run(env.owner, "SELECT pg_stat_statements_reset()")
+    env.check()  # row is gone: nothing new, and the key is re-armed
+    assert len(env.of_kind("DECOY_CREDENTIAL_USE")) == 1
+    assert env.state["alerted_keys"] == []
+    _use_key_in_session(env, key)
+    env.check()
+    assert len(env.of_kind("DECOY_CREDENTIAL_USE")) == 2
+
+
+def test_each_decoy_key_alerts_once(pgss_env):
+    env = pgss_env
+    keys = env.state["decoy_keys"]
+    if len(keys) < 2:
+        pytest.skip("fewer than 2 decoy keys planted")
+    for key in keys[:2]:
+        _use_key_in_session(env, key)
+    env.check()
+    env.check()
+    env.check()
+    alerts = env.of_kind("DECOY_CREDENTIAL_USE")
+    assert len(alerts) == 2
+    for key in keys[:2]:
+        assert sum(key[:16] in a["detail"] for a in alerts) == 1
+
+
+def test_state_file_without_alerted_keys_still_works(pgss_env):
+    from falsefleur import state as state_mod
+    env = pgss_env
+    _use_key_in_session(env, env.state["decoy_keys"][0])
+    st = env.state
+    st.pop("alerted_keys")  # a state file written before the fix
+    state_mod.save_state(st)
+    env.check()
+    env.check()
+    env.check()
+    assert len(env.of_kind("DECOY_CREDENTIAL_USE")) == 1
+
+
+def test_init_resets_alerted_keys(pgss_env):
+    from falsefleur import cli
+    env = pgss_env
+    _use_key_in_session(env, env.state["decoy_keys"][0])
+    env.check()
+    assert env.state["alerted_keys"]
+    cli.cmd_init(env.owner)
+    assert env.state["alerted_keys"] == []
