@@ -149,6 +149,7 @@ def cmd_init(conn, sensitivity="normal"):
         state["decoy_data_table"] = decoy["data"]
         state["decoy_fn"] = decoy["fn"]
         state["decoy_keys"] = decoy["keys"]
+        state["alerted_keys"] = []
         print(f"-> Created decoy '{decoy['lure']}' with {decoy['rows']} rows mimicking '{top_tbl}'.")
         print("   Every read of it is logged with user, client address and timestamp.")
         if decoy["keys"]:
@@ -248,13 +249,23 @@ def cmd_check(conn, quiet=False):
         state["decoy_read_baseline"] = cur_reads  # re-baseline so we don't repeat-fire
         state["decoy_reads_pending"] = pending
 
-        # mechanism C: a decoy credential surfacing in a query (best-effort)
+        # mechanism C: a decoy credential surfacing in a query (best-effort).
+        # The pg_stat_statements row outlives the query, so alert once per key while
+        # its row persists; once the row is gone (stats reset or eviction), re-arm so
+        # a later use fires again. State written before this field starts empty.
         if state.get("pgss") and state.get("decoy_keys"):
+            alerted = set(state.get("alerted_keys", []))
+            seen = set()
             for k in state["decoy_keys"]:
-                if monitor.credential_seen(cur, k[:16]):
-                    alert("DECOY_CREDENTIAL_USE", f"decoy credential {k[:16]}... appeared in a query")
-                    monitor.record(cur, schema, "DECOY_CREDENTIAL_USE", k[:16])
+                prefix = k[:16]
+                if not monitor.credential_seen(cur, prefix):
+                    continue
+                seen.add(prefix)
+                if prefix not in alerted:
+                    alert("DECOY_CREDENTIAL_USE", f"decoy credential {prefix}... appeared in a query")
+                    monitor.record(cur, schema, "DECOY_CREDENTIAL_USE", prefix)
                     fired += 1
+            state["alerted_keys"] = sorted(seen)
 
         # layer-2: new normalized query shapes vs learned baseline (alert once each)
         if state.get("pgss"):

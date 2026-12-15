@@ -16,6 +16,11 @@ venv/
 # Claude Code session/worktree storage (never part of the package)
 .claude/
 
+# Local env files (test DSNs, webhook URLs) -- never commit
+.env
+.env.*
+!.env.example
+
 # falsefleur runtime state (never commit live schema/lure names)
 .falsefleur_state.json
 *_state.json
